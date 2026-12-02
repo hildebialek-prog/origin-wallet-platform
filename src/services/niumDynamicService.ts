@@ -1,4 +1,5 @@
-import { requestApi } from "./apiClient";
+import { ApiRequestError, requestApi } from "./apiClient";
+import { parsePreparationCandidate, type PreparationQuoteRequest, type PreparationReviewRequest } from "./niumDynamicPreparation";
 
 export type DynamicMode = "SOURCE_AMOUNT" | "DESTINATION_AMOUNT";
 export type DynamicMoney = { currency: string; amount: string };
@@ -13,11 +14,17 @@ export type DynamicCustomerPricing = DynamicFeeClassification & {
   fee_payer: string; fee_treatment: string; rate_treatment: string; provider_settlement: string;
 };
 export type DynamicOptions = {
+  financial_preparation?: unknown;
+  verified_preparation?: unknown;
   beneficiary: { id: number; name: string; currency: string; country_code: string };
   status: string; reason_codes: string[];
   dynamic_available?: boolean;
   source_currency?: string;
   provider_listing?: { status: string; reason_codes: string[] } | null;
+  client_catalogue?: { status: string; reason_codes: string[] } | null;
+  discovered_corridors?: DynamicDiscoveredCorridor[];
+  receiving_account?: { beneficiary_id: number; destination_country: string; destination_currency: string; payout_method: string; status: string } | null;
+  funding_binding?: { provider_account_id: number; balance_id: number; source_currency: string } | null;
   customer_entitlement?: string;
   financial_authorization?: string;
   executable_amount_modes?: DynamicMode[];
@@ -26,6 +33,11 @@ export type DynamicOptions = {
   requires_instruction_validation?: boolean;
   eligible_payout_rails?: string[];
   quote_availability: { status: string; destination_currencies: string[]; reason_codes: string[]; supported_amount_modes?: DynamicMode[]; payout_rail?: string | null };
+};
+export type DynamicDiscoveredCorridor = {
+  destination_country: string; destination_currency: string; payout_method: string;
+  customer_listing: string; eligible: false; selected: boolean; status: string;
+  receiving_account_ids: number[]; reason_codes: string[];
 };
 export type DynamicQuote = {
   status: string; dynamic_quote_id: string; provider_quote_id: string; beneficiary_id: number;
@@ -50,12 +62,16 @@ export type DynamicSubmission = {
   client_reference: string; accepted_fingerprint: string;
 };
 export type DynamicTransfer = {
+  execution_contract_version?: 2; status_contract_version?: "nium-dynamic-customer-status-v2"; progress?: string;
+  actual_principal?: DynamicMoney | null; actual_fees?: DynamicMoney[] | null; client_reference?: string; financial_state?: string; reservation_state?: string;
+  actual_debit_usd?: string | null; actual_refund_usd?: string; refunds?: DynamicMoney[]; return_funds_pending?: boolean;
+  provider_status?: string | null; provider_fees?: DynamicMoney[]; can_resubmit?: false;
   id: string; beneficiary: { id: number; country_code: string }; source_currency: string;
   destination_currency: string; amount_mode: DynamicMode; total_usd_debit: string;
   principal: DynamicMoney; included_fee: DynamicMoney; destination_amount: DynamicMoney;
   fee_classification?: DynamicFeeClassification | null;
   provider_fee_observation?: { status: "SETTLED_FEE_RECORDS" | "UNVERIFIED"; fees: DynamicMoney[] | null };
-  status: "queued" | "processing" | "pending_provider_confirmation" | "reconciled" | "paid" | "failed" | "returned" | "requires_attention" | "cancelled";
+  status: "queued" | "processing" | "pending_provider_confirmation" | "reconciled" | "paid" | "failed" | "returned" | "requires_attention" | "cancelled" | "refunded";
   financial_reconciled: boolean; message: string; quote_expires_at: string;
   created_at?: string; consented_at?: string; submission_started_at?: string | null; reconciled_at?: string | null;
 };
@@ -64,6 +80,21 @@ export type DynamicTransferPage = {
 };
 type Auth = { userId: string; token: string };
 const path = (userId: string) => `/user/users/${encodeURIComponent(userId)}/nium/dynamic-payouts`;
+async function financialPreparation(auth: Auth, operation: "quotes" | "reviews", body: PreparationQuoteRequest | PreparationReviewRequest, signal?: AbortSignal) {
+  try {
+    await requestApi<unknown>(`${path(auth.userId)}/financial-v2/${operation}`, { method: "POST", token: auth.token, body, signal });
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 503) {
+      const candidate = parsePreparationCandidate(error.payload);
+      if (candidate) return candidate;
+    }
+    throw error; // Includes generic 503, incomplete diagnostics, auth, ownership, conflicts and network errors.
+  }
+  throw new Error("Unsupported financial preparation response. Payment confirmation remains blocked.");
+}
+export const dynamicFinancialQuote = (auth: Auth, body: PreparationQuoteRequest, signal?: AbortSignal) => financialPreparation(auth, "quotes", body, signal);
+export const dynamicFinancialReview = (auth: Auth, body: PreparationReviewRequest, signal?: AbortSignal) => financialPreparation(auth, "reviews", body, signal);
+// No financial-v2 Confirm helper: the reviewed production contract has no executable response.
 export const dynamicOptions = (auth: Auth, beneficiaryId: number) =>
   requestApi<DynamicOptions>(`${path(auth.userId)}/options?beneficiary_id=${beneficiaryId}`, { token: auth.token });
 export const dynamicQuote = (auth: Auth, body: { beneficiary_id: number; destination_currency: string; amount_mode: DynamicMode; entered_amount: string }, signal?: AbortSignal) =>

@@ -4,17 +4,30 @@ import type { PurposeCodeOption } from "@/services/fxOrderService";
 export const reasonCodes = (value: unknown): string[] => Array.isArray(value)
   ? value.filter((code): code is string => typeof code === "string" && code.length > 0) : [];
 const emptyReasons = (value: unknown) => Array.isArray(value) && value.length === 0;
+
+// Retained v4 pricing and a structurally matching READY response describe
+// historical terms only. There is no reviewed executable V2 response contract
+// yet. Keep comparisons/recovery usable without issuing new customer consent.
+export function dynamicConfirmationUnavailableReason(review: DynamicReview | null): string {
+  return review ? "Verified Nium fees, FX fee treatment, rounding and the exact wallet debit are unavailable. Payment confirmation is blocked." : "";
+}
+
 export const currencyScale = (scales: DynamicOptions["currency_scales"], currency: string) => {
   const scale = scales?.[currency];
   return Number.isInteger(scale) && scale >= 0 && scale <= 2 ? scale : undefined;
 };
 
-// Discovery authorizes a quote request only. Missing authority never means consent.
+// Complete Options authority permits requesting a reference quote; discovery alone grants no permission.
 export function quoteOptionsAvailable(options: DynamicOptions | null, beneficiaryId: number) {
   const q = options?.quote_availability;
   const rails = options?.eligible_payout_rails;
+  const funding = options?.funding_binding;
   return !!options && options.beneficiary?.id === beneficiaryId && options.dynamic_available === true
     && options.source_currency === "USD" && options.status === "QUOTE_REFERENCE_ONLY"
+    && !!funding && typeof funding === "object" && !Array.isArray(funding)
+    && Number.isSafeInteger(funding.provider_account_id) && funding.provider_account_id > 0
+    && Number.isSafeInteger(funding.balance_id) && funding.balance_id > 0
+    && funding.source_currency === "USD" && funding.source_currency === options.source_currency
     && options.provider_listing?.status === "LISTED" && options.customer_entitlement === "VERIFIED"
     && options.financial_authorization === "CUSTOMER_PRICING_AUTHORIZED"
     && emptyReasons(options.reason_codes) && q?.status === "QUOTE_REFERENCE_ONLY" && emptyReasons(q.reason_codes)
@@ -173,11 +186,21 @@ export function matchesTransfer(transfer: DynamicTransfer, beneficiaryId: number
     || (observation.status === "UNVERIFIED" && observation.fees !== null)
     || (observation.status === "SETTLED_FEE_RECORDS" && (!Array.isArray(observation.fees) || observation.fees.length === 0
       || observation.fees.some((fee) => !/^[A-Z]{3}$/.test(fee?.currency) || exactDecimal(fee?.amount) === null))))) return false;
+  if (transfer.execution_contract_version === 2) {
+    const decimal = (v: unknown) => typeof v === "string" && /^(0|[1-9]\d*)(\.\d{1,8})?$/.test(v);
+    if (transfer.can_resubmit !== false || !decimal(transfer.actual_refund_usd) || !Array.isArray(transfer.refunds)
+      || !transfer.refunds.every((credit) => credit.currency === "USD" && decimal(credit.amount))
+      || !["pending","settled","return_pending","partially_refunded","refunded","released","discrepancy"].includes(transfer.financial_state ?? "")
+      || (transfer.status === "paid" && transfer.financial_state !== "settled")
+      || (transfer.actual_debit_usd !== null && !decimal(transfer.actual_debit_usd))) return false;
+  }
   const principal = cents(transfer.principal.amount);
   const fee = cents(transfer.included_fee.amount);
   const total = cents(transfer.total_usd_debit);
   if (principal === null || principal <= 0n || fee === null || total !== principal + fee
-    || (cents(transfer.destination_amount.amount) ?? 0n) <= 0n) return false;
+    || (transfer.execution_contract_version === 2
+      ? !fitsScale(transfer.destination_amount.amount, 8) || exactDecimal(transfer.destination_amount.amount) === "0"
+      : (cents(transfer.destination_amount.amount) ?? 0n) <= 0n)) return false;
   return !review || (transfer.amount_mode === review.amount_mode
     && exactDecimal(transfer.total_usd_debit) === exactDecimal(review.total_usd_debit)
     && exactDecimal(transfer.principal.amount) === exactDecimal(review.principal.amount)
@@ -214,6 +237,7 @@ export function walletDebitError(debit: string, available: unknown): string {
 export const dynamicStatusLabel: Record<string, string> = {
   queued: "Pending", processing: "Processing", pending_provider_confirmation: "Provider confirmation pending",
   reconciled: "Wallet accounting reconciled — delivery pending", paid: "Completed", failed: "Failed", returned: "Returned",
+  refunded: "Refund credited",
   requires_attention: "Exception — support review required", cancelled: "Cancelled",
 };
 
