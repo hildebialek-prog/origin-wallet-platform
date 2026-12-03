@@ -1,3 +1,4 @@
+import type { SwiftFinancialFields } from "./niumDynamicVerified";
 import { ApiRequestError, requestApi } from "./apiClient";
 import { parsePreparationCandidate, type PreparationQuoteRequest, type PreparationReviewRequest } from "./niumDynamicPreparation";
 
@@ -61,8 +62,8 @@ export type DynamicSubmission = {
   provider_account_id: number; beneficiary_id: number; balance_id: number;
   client_reference: string; accepted_fingerprint: string;
 };
-export type DynamicTransfer = {
-  execution_contract_version?: 2; status_contract_version?: "nium-dynamic-customer-status-v2"; progress?: string;
+type DynamicTransferCommon = {
+  execution_contract_version?: 2;  progress?: string;
   actual_principal?: DynamicMoney | null; actual_fees?: DynamicMoney[] | null; client_reference?: string; financial_state?: string; reservation_state?: string;
   actual_debit_usd?: string | null; actual_refund_usd?: string; refunds?: DynamicMoney[]; return_funds_pending?: boolean;
   provider_status?: string | null; provider_fees?: DynamicMoney[]; can_resubmit?: false;
@@ -75,6 +76,9 @@ export type DynamicTransfer = {
   financial_reconciled: boolean; message: string; quote_expires_at: string;
   created_at?: string; consented_at?: string; submission_started_at?: string | null; reconciled_at?: string | null;
 };
+export type LocalDynamicTransfer = DynamicTransferCommon & { status_contract_version?: "nium-dynamic-customer-status-v2"; payout_rail?: "LOCAL" };
+export type SwiftDynamicTransfer = DynamicTransferCommon & SwiftFinancialFields & { status_contract_version: "nium-dynamic-customer-status-v3"; payout_rail: "SWIFT" };
+export type DynamicTransfer = LocalDynamicTransfer | SwiftDynamicTransfer;
 export type DynamicTransferPage = {
   data: DynamicTransfer[]; page: number; per_page: number; has_more: boolean; next_page: number | null;
 };

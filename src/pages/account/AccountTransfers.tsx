@@ -81,13 +81,14 @@ import {
 } from "./transferForm";
 
 import { isDynamicBeneficiaryCandidate, useDynamicPayment } from "./useDynamicPayment";
+import { dynamicReceivingAccountChoices, maskedDynamicAccount } from "./dynamicPaymentPresentation";
 import { DynamicActivity, DynamicDetails, DynamicRecovery, DynamicResult, DynamicReviewStep, DynamicSummary } from "./DynamicPaymentSteps";
 
 // Preserve Legacy replay admission; all valid Nium recipients can request a Dynamic options check.
 const wizardBeneficiaryOption = (beneficiary: Beneficiary, provider?: ProviderSummary) => {
   const legacy = beneficiaryTransferOption(beneficiary, provider);
   return legacy.selectable || !isDynamicBeneficiaryCandidate(beneficiary, provider) ? legacy
-    : { visible: true, selectable: true, reason: "Dynamic availability and recipient currencies will be checked after selection." };
+    : { visible: true, selectable: true, reason: "Select this recipient to view transfer details." };
 };
 
 type WizardStep = "payee" | "details" | "review" | "result";
@@ -257,14 +258,9 @@ const AccountTransfers = () => {
   const verifiedForTransfers = isVerifiedKycStatus(user?.kycStatus);
   const dynamic = useDynamicPayment(paymentFlow === "dynamic" ? selectedBeneficiary : null,
     verifiedForTransfers && identityReady && !identity, balances);
-  // Discovery permits selecting a saved record, never quoting or executing it.
-  const dynamicReceivingAccounts = beneficiaries.filter((beneficiary) =>
-    dynamic.options?.beneficiary.id === selectedBeneficiary?.id
-    && beneficiary.provider_id === selectedBeneficiary?.provider_id
-    && isDynamicBeneficiaryCandidate(beneficiary, providerById.get(beneficiary.provider_id))
-    && dynamic.options.discovered_corridors?.some((corridor) => corridor.receiving_account_ids.includes(beneficiary.id)
-      && corridor.destination_country === beneficiary.country_code && corridor.destination_currency === beneficiary.currency
-      && corridor.payout_method === beneficiary.payout_method));
+  const dynamicReceivingAccounts = dynamicReceivingAccountChoices(
+    beneficiaries.filter((beneficiary) => isDynamicBeneficiaryCandidate(beneficiary, providerById.get(beneficiary.provider_id))),
+    selectedBeneficiary, dynamic.options);
 
   useEffect(() => {
     if (dynamic.saved) { setPaymentFlow("dynamic"); setStep("result"); }
@@ -355,25 +351,20 @@ const AccountTransfers = () => {
 
   const pickBeneficiary = (beneficiary: Beneficiary) => {
     if (!dynamic.ready || dynamic.saved) { setFormError("Resolve the saved Dynamic payment before starting another instruction."); return; }
+    if (!identityReady || sessionActionBusy || preparing.current || creating.current || dynamic.busy) return;
+    // A retained Legacy attempt may only replay its own beneficiary and instruction.
+    if ((createdTransfer && !identity) || (identity && (identity.providerId !== beneficiary.provider_id || identity.beneficiaryId !== beneficiary.id))) {
+      setFormError("Resolve the saved payment before starting another instruction."); return;
+    }
     const providerId = String(beneficiary.provider_id);
     const provider = providerById.get(beneficiary.provider_id);
     if (!wizardBeneficiaryOption(beneficiary, provider).selectable) return;
-    // Apply the verified Dynamic-first selection only to LOCAL payout records.
-    // Other rails retain the clean baseline selection path below.
-    if (beneficiary.payout_method === "LOCAL" && isDynamicBeneficiaryCandidate(beneficiary, provider)) {
-      if (!identityReady || sessionActionBusy || preparing.current || creating.current || dynamic.busy) return;
-      if ((createdTransfer && !identity) || (identity && (identity.providerId !== beneficiary.provider_id || identity.beneficiaryId !== beneficiary.id))) {
-        setFormError("Resolve the saved payment before starting another instruction."); return;
-      }
-      if (!identity) { selectDynamicBeneficiary(beneficiary); return; }
+    if (isDynamicBeneficiaryCandidate(beneficiary, provider) && !identity) {
+      selectDynamicBeneficiary(beneficiary); return;
     }
-    const dynamicCandidate = isDynamicBeneficiaryCandidate(beneficiary, provider);
-    const nextFlow: PaymentFlow = beneficiaryTransferOption(beneficiary, provider).selectable ? "legacy" : "dynamic";
-    if (dynamicCandidate && nextFlow === "dynamic" && (!identityReady || identity)) {
-      setFormError("Resolve the saved payment before starting a Dynamic instruction."); return;
-    }
+    if (!beneficiaryTransferOption(beneficiary, provider).selectable) return;
     dynamic.invalidate();
-    setPaymentFlow(nextFlow);
+    setPaymentFlow("legacy");
     const nextBalance = balances.find(
       (balance) => String(balance.provider_id) === providerId && (!isNiumProvider(provider?.code) || balance.currency === "USD"),
     );
@@ -637,7 +628,7 @@ const AccountTransfers = () => {
     if (next === paymentFlow || !selectedBeneficiary || !identityReady || !dynamic.ready
       || identity || dynamic.saved || dynamic.busy || sessionActionBusy || preparing.current || creating.current) return;
     if (next === "legacy" && !legacyEligibility?.selectable) return;
-    if (next === "legacy" && selectedBeneficiary.payout_method === "LOCAL" && isNiumProvider(selectedProvider?.code)) return;
+    if (next === "legacy" && isNiumProvider(selectedProvider?.code)) return;
     if (next === "dynamic" && !isDynamicBeneficiaryCandidate(selectedBeneficiary, selectedProvider ?? undefined)) return;
     dynamic.invalidate();
     setConfirmedSgdTerms(null);
@@ -721,7 +712,7 @@ const AccountTransfers = () => {
                 <PaymentStepper currentStep={step} />
               </div>
 
-              <div className="min-h-[560px] px-5 py-7 sm:px-7 lg:px-10">
+              <div className={`${paymentFlow === "dynamic" ? "" : "min-h-[560px] "}px-5 py-7 sm:px-7 lg:px-10`}>
                 {formError ? (
                   <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm font-medium text-red-700">
                     <AlertCircle className="mr-2 inline h-4 w-4" />
@@ -730,7 +721,6 @@ const AccountTransfers = () => {
                 ) : null}
 
                 {dynamic.error && <div role="alert" className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">{dynamic.error}</div>}
-                {dynamic.refusalCodes.length > 0 && <p className="mb-4 text-sm">Refusal codes: {dynamic.refusalCodes.join(", ")}</p>}
 
                 {step === "payee" && (
                   <PayeeStep
@@ -743,22 +733,20 @@ const AccountTransfers = () => {
                   />
                 )}
 
-                {(step === "details" || step === "review") && selectedBeneficiary
+                {paymentFlow !== "dynamic" && (step === "details" || step === "review") && selectedBeneficiary
                   && isDynamicBeneficiaryCandidate(selectedBeneficiary, selectedProvider ?? undefined)
                   && <PaymentMethodChoice value={paymentFlow} onChange={changePaymentMethod}
-                    legacyLabel={(selectedBeneficiary.payout_method !== "LOCAL" && legacyEligibility?.selectable) || (paymentFlow === "legacy" && identity)
+                    legacyLabel={paymentFlow === "legacy" && identity
                       ? `Existing ${selectedBeneficiary.currency} ${selectedBeneficiary.payout_method ?? ""} payment` : null}
                     disabled={!identityReady || !dynamic.ready || !!identity || !!dynamic.saved || dynamic.busy || sessionActionBusy}
                     lockedReason={identity || dynamic.saved ? "Resolve the saved payment before changing payment methods." : undefined} />}
 
                 {paymentFlow === "dynamic" && step !== "payee" && <>
-                  {step !== "result" && <div className="mb-6"><SelectedPayee provider={selectedProvider} beneficiary={selectedBeneficiary}
-                    changeDisabled={dynamic.busy || !!dynamic.saved}
-                    onChangePayee={() => { dynamic.invalidate(); setForm(defaultForm); setPaymentFlow("legacy"); setStep("payee"); }} /></div>}
                   {step === "details" && <DynamicDetails payment={dynamic}
                     receivingAccounts={dynamicReceivingAccounts
                       .map((beneficiary) => ({ id: beneficiary.id, name: beneficiary.company_name || beneficiary.full_name || `#${beneficiary.id}`,
-                        country_code: beneficiary.country_code, currency: beneficiary.currency, payout_method: beneficiary.payout_method ?? null }))}
+                        country_code: beneficiary.country_code, currency: beneficiary.currency, payout_method: beneficiary.payout_method ?? null,
+                        masked_account: maskedDynamicAccount(beneficiary.account_number || beneficiary.iban) }))}
                     onSelectReceivingAccount={switchDynamicReceivingAccount}
                     onBack={() => { dynamic.invalidate(); setForm(defaultForm); setPaymentFlow("legacy"); setStep("payee"); }}
                     onReview={() => { void dynamic.getReview().then((reviewed) => { if (reviewed) setStep("review"); }); }} />}
@@ -964,6 +952,7 @@ export const PayeeStep = ({
           {beneficiaries.map((beneficiary) => {
             const provider = providerById.get(beneficiary.provider_id);
             const eligibility = wizardBeneficiaryOption(beneficiary, provider);
+            const dynamicRecipient = isDynamicBeneficiaryCandidate(beneficiary, provider);
             return (
               <button
                 key={beneficiary.id}
@@ -980,11 +969,13 @@ export const PayeeStep = ({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="break-words font-semibold text-[#0f2442] dark:text-white">{beneficiary.full_name}</p>
-                    <Badge className={statusBadgeClassName(beneficiary.status)}>{beneficiary.status}</Badge>
+                    <p className="break-words font-semibold text-[#0f2442] dark:text-white">{dynamicRecipient ? beneficiary.company_name || beneficiary.full_name : beneficiary.full_name}</p>
+                    {!dynamicRecipient && <Badge className={statusBadgeClassName(beneficiary.status)}>{beneficiary.status}</Badge>}
                   </div>
                   <p className="mt-1 truncate text-sm text-[#62708a] dark:text-gray-400">
-                    {beneficiarySubtitle(beneficiary, provider)}
+                    {dynamicRecipient ? [beneficiary.country_code, maskedDynamicAccount(beneficiary.account_number || beneficiary.iban),
+                      beneficiary.beneficiary_type === "business" ? "Business" : beneficiary.beneficiary_type === "individual" ? "Individual" : null,
+                      beneficiary.currency, beneficiary.payout_method].filter(Boolean).join(" · ") : beneficiarySubtitle(beneficiary, provider)}
                   </p>
                   {eligibility.reason ? (
                     <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">{eligibility.reason}</p>
@@ -1342,11 +1333,11 @@ export const PaymentSummary = ({
       <CardTitle className="text-lg text-[#0f2442] dark:text-white">Payment summary</CardTitle>
     </CardHeader>
     <CardContent className="space-y-4 text-sm">
+      {dynamicPayment ?? <>
       <SummaryLine label="Infrastructure" value={provider ? getProviderDisplayName(provider) : PRIMARY_PROVIDER_NAME} />
       <SummaryLine label="Payee" value={beneficiary?.full_name ?? "Not selected"} />
       <SummaryLine label="Funding" value={isNiumProvider(provider?.code) ? "Nium wallet balance" : "Provider funding account"} />
       <SummaryLine label="Available" value={balance ? <CurrencyDisplay currency={balance.currency}>{formatAmount(balance.available_balance, balance.currency)}</CurrencyDisplay> : "No synced balance"} />
-      {dynamicPayment ?? <>
       <SummaryLine label="Transfer amount" value={sourceAmount > 0 ? <CurrencyDisplay currency={form.sourceCurrency}>{formatAmount(sourceAmount, form.sourceCurrency)}</CurrencyDisplay> : "-"} />
       <SummaryLine label="Destination currency" value={form.targetCurrency} />
       {isNiumProvider(provider?.code) && form.targetCurrency === "SGD" ? <SgdLocalAmountBreakdown sourceAmount={form.sourceAmount} amounts={payoutAmounts} /> : <>

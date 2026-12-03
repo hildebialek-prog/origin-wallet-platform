@@ -9,11 +9,13 @@ import { dynamicOptions, dynamicFinancialQuote, dynamicFinancialReview, dynamicS
   type DynamicMode, type DynamicOptions, type DynamicSubmission,
   type DynamicTransfer, type DynamicTransferPage, type DynamicInstruction } from "@/services/niumDynamicService";
 import { fitsScale, hasControlCharacters, instructionError, purposeCodeError, matchesTransfer, matchesTransferPage, reasonCodes, walletDebitError } from "./dynamicPaymentTerms";
-import { candidateExplanation, parsePreparationCandidate, parsePreparationOptions, preparationAmountError, samePreparationInput,
+import { parsePreparationCandidate, parsePreparationOptions, preparationAmountError, samePreparationInput,
   type PreparationCandidate, type PreparationInput } from "@/services/niumDynamicPreparation";
 
-import { parseVerifiedOptions, parseVerifiedPayment, parseReferencePayment, isVerifiedPayment, sameVerifiedInstruction, verifiedQuote, verifiedReview, verifiedConfirm,
+import { verifiedDestination, parseVerifiedOptions, parseVerifiedPayment, parseReferencePayment, isVerifiedPayment, sameVerifiedInstruction, verifiedQuote, verifiedReview, verifiedConfirm,
   type ReferencePayment, type VerifiedPayment, type VerifiedConfirmation } from "@/services/niumDynamicVerified";
+
+import { dynamicCustomerMessages, dynamicErrorMessage, dynamicReasonMessage } from "./dynamicPaymentPresentation";
 
 type QuoteState = "idle" | "debouncing" | "loading" | "valid" | "unavailable" | "expired" | "insufficient_funds" | "connection_error" | "invalid_amount";
 type PurposeState = { scope: string; status: "idle" | "loading" | "ready" | "empty" | "error"; options: PurposeCodeOption[] };
@@ -24,48 +26,11 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const clientReference = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 const historicalTerminal = new Set(["paid", "failed", "returned", "requires_attention", "cancelled"]);
 const financialTerminal = new Set(["cancelled", "refunded"]);
-const reasonText: Record<string, string> = {
-  dynamic_corridor_unsupported: "Dynamic is unavailable for this beneficiary's corridor.",
-  dynamic_quote_expired: "This quote expired. Request a new quote and review it again.",
-  dynamic_quote_already_consumed: "This quote already belongs to a payment. Recover that payment before starting another.",
-  dynamic_quote_binding_changed: "The beneficiary or payment details changed. Request a new quote.",
-  dynamic_insufficient_available_funds: "The funding wallet cannot cover the principal and applicable fees.",
-  dynamic_financial_authorization_unavailable: "Transfer pricing is not yet authorized. This payment is unavailable.",
-  dynamic_fee_evidence_unavailable: "Verified Nium fees and the exact wallet debit are unavailable. This payment is blocked.",
-  dynamic_fee_customer_applicability_unverified: "The applicable Nium fee plan has not been verified. This payment is blocked.",
-  dynamic_source_budget_fee_unresolved: "The payout fee is unresolved, so the total USD funding budget cannot be quoted or confirmed yet.",
-  dynamic_fee_records_missing: "The payout fee is unknown. Missing fee records do not mean a zero fee.",
-  dynamic_fee_rounding_unverified: "Nium's rounding rules have not been verified. This payment is blocked.",
-  dynamic_fx_fee_treatment_unverified: "Nium's FX fee treatment has not been verified. This payment is blocked.",
-  dynamic_pricing_corridor_unsupported: "The selected corridor has no supported Dynamic fee agreement.",
-  dynamic_financial_terms_changed: "The transfer pricing changed. Request a new quote and review the terms again.",
-  dynamic_provider_financial_mapping_unverified: "The provider's fees and wallet debit cannot currently be verified.",
-  dynamic_production_quote_contract_unverified: "Nium quoting is not yet verified for this account. This payment is unavailable.",
-  dynamic_review_binding_changed: "The reviewed details changed. Request a new quote and review again.",
-  dynamic_wallet_has_unresolved_payout: "An earlier payment is awaiting confirmation. Check its status before sending another payment.",
-  dynamic_confirmation_evidence_expired: "The payment checks expired. Review the payment again before submitting.",
-  dynamic_customer_corridor_not_permitted: "This payment corridor is unavailable for your Nium account.",
-  dynamic_customer_corridor_ambiguous: "Nium could not establish an unambiguous payment corridor for your account.",
-  dynamic_payout_instruction_rejected: "Nium could not validate these payment instructions. Check the payment purpose and source of funds.",
-  dynamic_payout_submission_disabled: "Automatic payment processing is unavailable. Check any existing payment's status before trying again.",
-  dynamic_transfer_status_unavailable: "Payment status is unavailable. The outcome may be unknown; do not submit another payment.",
-};
-const describeReasons = (reasons: string[]) => reasons.map((reason) => reasonText[reason]
-  ?? `The provider cannot currently verify these payment terms (${reason}).`).filter((v, i, all) => all.indexOf(v) === i).join(" ");
-function errorText(error: unknown) {
-  if (error instanceof ApiRequestError) {
-    const reasons = error.payload?.reason_codes;
-    if (Array.isArray(reasons) && reasons.length > 0) {
-      return describeReasons(reasons.map(String));
-    }
-  }
-  return error instanceof Error ? error.message : "Payment information is temporarily unavailable.";
-}
-
-// All valid Nium recipients may request an options check. Only the backend grants corridor availability.
+// Non-USD Nium recipients may request Dynamic options. Only the backend grants corridor availability.
 export const isDynamicBeneficiaryCandidate = (beneficiary: Beneficiary, provider?: ProviderSummary) =>
   isNiumProvider(provider?.code) && provider?.status === "active" && provider.supports_transfers
-  && beneficiary.provider_id === provider.id && ["active", "approved", "verified"].includes(normalizeStatus(beneficiary.status));
+  && beneficiary.provider_id === provider.id && ["active", "approved", "verified"].includes(normalizeStatus(beneficiary.status))
+  && typeof beneficiary.currency === "string" && /^[A-Z]{3}$/.test(beneficiary.currency) && beneficiary.currency !== "USD";
 
 export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolean, balances: readonly Balance[]) {
   const { user, token } = useAuth();
@@ -143,7 +108,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const sourceScale = scales?.USD;
   const destinationScale = scales?.[currency];
   const availabilityReason = options && !available
-    ? describeReasons(availabilityReasons) || "The receiving account or admitted preparation schema is unavailable."
+    ? dynamicReasonMessage(availabilityReasons) || dynamicCustomerMessages.unavailable
     : "";
   const wallets = balances.filter((balance) => available && balance.provider_id === selected?.provider_id && balance.currency === authorizedSourceCurrency
     && balance.id === preparation?.balance_id
@@ -160,26 +125,27 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const referenceQuote = storedReference?.scope === scope ? storedReference.value : null;
   const review = quote ? storedReview : null;
   const verified = isVerifiedPayment(review);
-  const acceptanceBinding = verified ? `${scope}:${review.authority_id}:${review.authority_fingerprint}:${review.review_fingerprint}` : "";
-  const confirmationUnavailableReason = (quote || review) && !isVerifiedPayment(quote) ? candidateExplanation : "";
+  const acceptanceBinding = verified ? `${scope}:${review.authority_id}:${review.authority_fingerprint}:${review.review_fingerprint}:${JSON.stringify(review.financial_values)}` : "";
+  const confirmationUnavailableReason = (quote || review) && !isVerifiedPayment(quote) ? dynamicCustomerMessages.temporary : "";
   const accepted = !!acceptanceBinding && acceptedScope === acceptanceBinding;
   const quoteDeadline = quote?.financial_valid_until ?? referenceQuote?.quote.expires_at;
   const expired = !!quoteDeadline && Date.parse(quoteDeadline) <= Math.max(now, Date.now());
   const reviewExpired = !!review?.financial_valid_until && Date.parse(review.financial_valid_until) <= Math.max(now, Date.now());
   const exactWalletBalance = fitsScale(wallet?.available_balance, 8);
   const debit = review?.financial_values.total_usd_debit ?? quote?.financial_values.total_usd_debit;
-  const balanceError = wallet && !exactWalletBalance ? "The exact available funding wallet balance is unavailable."
+  const balanceError = wallet && !exactWalletBalance ? "Your USD balance is currently unavailable. Please refresh your balances."
     : debit ? walletDebitError(debit, wallet?.available_balance) : "";
-  const sendAmount = mode === "SOURCE_AMOUNT" ? amount : quote?.financial_values.total_usd_debit ?? "";
-  const receiveAmount = mode === "DESTINATION_AMOUNT" ? amount : quote?.financial_values.recipient_net ?? "";
+  const displayValues = isVerifiedPayment(quote) ? quote.financial_values : null;
+  const sendAmount = mode === "SOURCE_AMOUNT" ? amount : displayValues?.total_usd_debit ?? "";
+  const receiveAmount = mode === "DESTINATION_AMOUNT" ? amount : (isVerifiedPayment(quote) ? verifiedDestination(quote) : "");
   const input: PreparationInput | null = available && wallet ? {
     provider_account_id: preparation.provider_account_id, balance_id: wallet.id, beneficiary_id: beneficiaryId,
     destination_country: preparation.destination_country, destination_currency: currency, payout_rail: payoutRail,
     amount_mode: mode, entered_amount: amount, instruction,
   } : null;
-  const reportError = (failure: unknown) => {
+  const reportError = (failure: unknown, uncertain = false) => {
     setRefusalCodes(failure instanceof ApiRequestError ? reasonCodes(failure.payload?.reason_codes) : []);
-    setError(errorText(failure));
+    setError(dynamicErrorMessage(failure, uncertain));
   };
 
   useEffect(() => {
@@ -217,7 +183,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
         setSaved(candidate);
       }
       setReady(true);
-    } catch (failure) { reportError(failure); }
+    } catch (failure) { reportError(failure, true); }
     // Session/identity changes discard all in-memory quote and consent state.
   }, [identity]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -292,7 +258,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
         if (result?.id !== saved.id || !matchesTransfer(result, recoveryBeneficiaryId!, null)) throw new Error("Payment status binding changed or is incomplete. Contact support.");
         setTransfer(result); rememberActivity(result); setError(""); setRefusalCodes([]);
         if (!(result.execution_contract_version === 2 ? financialTerminal : historicalTerminal).has(result.status)) timer = setTimeout(poll, 10000);
-      } catch (failure) { if (active) { reportError(failure); timer = setTimeout(poll, 15000); } }
+      } catch (failure) { if (active) { reportError(failure, true); timer = setTimeout(poll, 15000); } }
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
@@ -325,11 +291,11 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   // Recovery is GET-only. A failed or empty lookup never authorizes another POST.
   const lookup = async (kind: "recent" | "reference" | "id", value = "", page = 1) => {
     if (!auth.userId || !auth.token || lookupActive.current || !sameIdentity || currentIdentity.current !== identity) return;
-    if (kind === "reference" && (value.trim() !== value || !clientReference.test(value))) { setRecoveryError("Enter the exact payment client reference."); return; }
-    if (kind === "id" && (value.trim() !== value || !uuid.test(value))) { setRecoveryError("Enter a valid Dynamic transfer ID."); return; }
+    if (kind === "reference" && (value.trim() !== value || !clientReference.test(value))) { setRecoveryError("Enter your transfer reference exactly as shown."); return; }
+    if (kind === "id" && (value.trim() !== value || !uuid.test(value))) { setRecoveryError("Enter a valid transfer ID."); return; }
     if (kind !== "recent" && saved && (saved.id ? kind !== "id" || value !== saved.id
       : kind !== "reference" || value !== saved.request?.client_reference)) {
-      setRecoveryError("Resolve the saved payment using its retained identity before opening another payment."); return;
+      setRecoveryError("Please check your saved transfer before opening another."); return;
     }
     const startedIdentity = identity;
     const version = ++lookupSequence.current;
@@ -359,7 +325,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       try { sessionStorage.setItem(storageKey, JSON.stringify(recovered)); }
       catch { setRecoveryError("Payment recovered, but browser storage is unavailable. Retain the payment ID for future status checks."); }
     } catch (failure) {
-      if (currentIdentity.current === startedIdentity && lookupSequence.current === version) setRecoveryError(errorText(failure));
+      if (currentIdentity.current === startedIdentity && lookupSequence.current === version) setRecoveryError(dynamicErrorMessage(failure, true));
     } finally {
       if (currentIdentity.current === startedIdentity && lookupSequence.current === version) {
         lookupActive.current = false; setRecovering(false);
@@ -371,9 +337,9 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     debounceTimer.current = null;
     if (!sameIdentity || currentIdentity.current !== identity || currentScope.current !== scope || lookupActive.current || busy || pendingQuote.current !== null || saved || !ready || !canWrite || !currency
       || !available || !currencies.includes(currency)) return;
-    if (!wallet || !exactWalletBalance) { setError("An unambiguous funding wallet with an exact available balance is unavailable."); setQuoteFailure("unavailable"); return; }
+    if (!wallet || !exactWalletBalance) { setError("Your USD balance is currently unavailable. Please refresh your balances."); setQuoteFailure("unavailable"); return; }
     const modes = amountModes;
-    if (!modes?.includes(mode)) { setError("Nium does not support quoting from this amount field for the selected beneficiary."); setQuoteFailure("unavailable"); return; }
+    if (!modes?.includes(mode)) { setError("This amount field is unavailable for the selected receiving account."); setQuoteFailure("unavailable"); return; }
     const validation = preparationAmountError(amount, mode === "SOURCE_AMOUNT" ? sourceScale : destinationScale);
     if (validation) { setError(validation); setQuoteFailure("invalid_amount"); return; }
     const invalidInstruction = instructionError(instruction) || invalidPurpose;
@@ -408,7 +374,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
         || (isVerifiedPayment(result) && !sameVerifiedInstruction(result, input))) throw new Error("The financial preparation does not match this payment.");
       if (result.financial_valid_until && Date.parse(result.financial_valid_until) <= Date.now()) {
         requestIdentity.current = null;
-        setQuoteFailure("expired"); setError("Financial validity expired. Prepare the payment again."); return;
+        setQuoteFailure("expired"); setError(dynamicCustomerMessages.expired); return;
       }
       quoteScope.current = requestedScope;
       setQuote(result); setQuoteFailure("idle");
@@ -489,7 +455,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     if (saved?.request) { await lookup("reference", saved.request.client_reference); return; }
     if (!canWrite || !isVerifiedPayment(review) || !review.confirmable || !review.review_fingerprint || !accepted || !input || !requestIdentity.current
       || expired || reviewExpired || balanceError || !samePreparationInput(review,input) || !sameVerifiedInstruction(review,input)) {
-      setError(confirmationUnavailableReason || "Review and accept the current exact payment terms before confirming."); return;
+      setError(confirmationUnavailableReason || "Please review and accept the current transfer details before confirming."); return;
     }
     const body: VerifiedConfirmation = { ...input, authority_id: review.authority_id, authority_fingerprint: review.authority_fingerprint,
       review_fingerprint: review.review_fingerprint, client_reference: requestIdentity.current.reference, accepted: true };
@@ -498,19 +464,19 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     submitFlight.current = true;
     // Persist before POST. An ambiguous response always retains this identity and uses GET recovery.
     try { sessionStorage.setItem(storageKey,JSON.stringify(retained)); }
-    catch { submitFlight.current = false; setError("Payment recovery storage is unavailable. Confirmation was not sent."); return; }
+    catch { submitFlight.current = false; setError("Your browser could not save this transfer. Confirmation was not sent. Please enable browser storage."); return; }
     setSaved(retained); setBusy(true); setError("");
     try {
       const result = await verifiedConfirm(auth,body);
       if (currentIdentity.current !== startedIdentity) return;
       if (result.execution_contract_version !== 2 || !matchesTransfer(result,body.beneficiary_id)
         || result.client_reference !== body.client_reference || result.total_usd_debit !== review.financial_values.total_usd_debit
-        || result.destination_amount.amount !== review.financial_values.recipient_net || result.destination_currency !== review.destination_currency)
+        || result.destination_amount.amount !== verifiedDestination(review) || (review.payout_rail === "SWIFT" ? result.status_contract_version !== "nium-dynamic-customer-status-v3" : result.status_contract_version === "nium-dynamic-customer-status-v3") || result.destination_currency !== review.destination_currency)
         throw new Error("Payment response binding changed. Recover using the saved reference.");
       const completed: Saved = { request: body,id: result.id };
       setSaved(completed); setTransfer(result); rememberActivity(result);
       sessionStorage.setItem(storageKey,JSON.stringify(completed));
-    } catch (failure) { if (currentIdentity.current === startedIdentity) reportError(failure); }
+    } catch (failure) { if (currentIdentity.current === startedIdentity) reportError(failure, true); }
     finally { submitFlight.current = false; if (currentIdentity.current === startedIdentity) setBusy(false); }
   };
   const startAnother = () => {
@@ -520,7 +486,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       invalidate(); setSaved(null); setTransfer(null); setOptions(null); setCurrency(""); setAmount("");
       setInstruction({ purpose_code: "", source_of_funds: "", comment: "" });
       return true;
-    } catch (failure) { setError(errorText(failure)); }
+    } catch (failure) { setError(dynamicErrorMessage(failure, true)); }
   };
 
   useEffect(() => () => {

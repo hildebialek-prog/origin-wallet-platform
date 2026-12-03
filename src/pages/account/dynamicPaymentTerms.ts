@@ -1,3 +1,4 @@
+import { validSwiftFields, swiftFieldKeys } from "@/services/niumDynamicVerified";
 import type { DynamicCustomerPricing, DynamicFeeClassification, DynamicInstruction, DynamicMode, DynamicOptions, DynamicQuote, DynamicReview, DynamicTransfer, DynamicTransferPage } from "@/services/niumDynamicService";
 import type { PurposeCodeOption } from "@/services/fxOrderService";
 
@@ -62,15 +63,15 @@ export function hasControlCharacters(value: string): boolean {
 }
 
 export function instructionError(instruction: DynamicInstruction) {
-  if (!dynamicSourceOfFundsOptions.includes(instruction.source_of_funds)) return "Select a source of funds from the available list.";
+  if (!dynamicSourceOfFundsOptions.includes(instruction.source_of_funds)) return "Select a source of funds.";
   return Object.values(instruction).some((value) => !value || value.trim() !== value
     || hasControlCharacters(value) || new TextEncoder().encode(value).length > 255)
-    ? "Enter payment instructions without surrounding whitespace or control characters, using at most 255 UTF-8 bytes per field." : "";
+    ? "Please check your payment details. Shorten the reference or remove extra spaces and special characters." : "";
 }
 
 // The backend catalogue supplies vocabulary. Review still validates the exact payout context with Nium.
 export function purposeCodeError(code: string, options: readonly PurposeCodeOption[]) {
-  return code && options.some((option) => option.code === code) ? "" : "Select a payment purpose from the available list.";
+  return code && options.some((option) => option.code === code) ? "" : "Select a payment purpose.";
 }
 
 // Comparison only: never derive FX or price a transfer in the browser.
@@ -178,6 +179,13 @@ export function matchesTransfer(transfer: DynamicTransfer, beneficiaryId: number
     || (["paid", "reconciled"].includes(transfer.status) && !transfer.financial_reconciled)
     || transfer.principal?.currency !== "USD" || transfer.included_fee?.currency !== "USD"
     || transfer.destination_amount?.currency !== transfer.destination_currency) return false;
+  if (transfer.status_contract_version !== undefined && !["nium-dynamic-customer-status-v2","nium-dynamic-customer-status-v3"].includes(transfer.status_contract_version)) return false;
+  if (transfer.status_contract_version === "nium-dynamic-customer-status-v3") {
+    if (transfer.execution_contract_version !== 2 || transfer.payout_rail !== "SWIFT" || transfer.destination_currency === "USD" || !validSwiftFields(transfer)
+      || !Array.isArray(transfer.provider_fees) || transfer.provider_fees.length !== 0
+      || exactDecimal(transfer.destination_amount.amount) !== exactDecimal(transfer.quoted_destination_amount)
+      || transfer.included_fee.amount !== "0" || exactDecimal(transfer.principal.amount) !== exactDecimal(transfer.total_usd_debit)) return false;
+  } else if ((transfer.payout_rail as unknown) === "SWIFT" || Object.keys(transfer).some((key) => swiftFieldKeys.includes(key))) return false;
   if ((transfer.fee_classification != null && !niumContractFee(transfer.fee_classification))
     || (review && !niumContractFee(transfer.fee_classification))) return false;
   const observation = transfer.provider_fee_observation;
@@ -229,16 +237,16 @@ export function walletDebitError(debit: string, available: unknown): string {
   };
   const balance = units(available);
   const total = units(debit);
-  if (balance === null) return "An exact available funding wallet balance is unavailable. Refresh your balances before reviewing.";
-  if (total === null || total <= 0n) return "The server did not supply an exact positive wallet debit.";
-  return total > balance ? "The available funding balance cannot cover the total wallet debit, including applicable fees." : "";
+  if (balance === null) return "Your USD balance is currently unavailable. Please refresh your balances.";
+  if (total === null || total <= 0n) return "Transfer details are currently unavailable. Please refresh your quote.";
+  return total > balance ? "Your available USD balance is insufficient for this transfer." : "";
 }
 
 export const dynamicStatusLabel: Record<string, string> = {
-  queued: "Pending", processing: "Processing", pending_provider_confirmation: "Provider confirmation pending",
-  reconciled: "Wallet accounting reconciled — delivery pending", paid: "Completed", failed: "Failed", returned: "Returned",
+  queued: "Pending", processing: "Processing", pending_provider_confirmation: "Checking transfer status",
+  reconciled: "Delivery pending", paid: "Completed", failed: "Failed", returned: "Returned",
   refunded: "Refund credited",
-  requires_attention: "Exception — support review required", cancelled: "Cancelled",
+  requires_attention: "Contact support", cancelled: "Cancelled",
 };
 
 // Presentation only: pad backend amounts to the declared scale, without rounding or FX arithmetic.
