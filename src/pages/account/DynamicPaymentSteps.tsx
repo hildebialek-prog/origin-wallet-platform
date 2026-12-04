@@ -8,6 +8,7 @@ import type { DynamicPayment } from "./useDynamicPayment";
 import type { PreparationCandidate } from "@/services/niumDynamicPreparation";
 import { swiftDisclosure, verifiedDestination, parseVerifiedPayment, parseReferencePayment, type ReferencePayment, type VerifiedPayment } from "@/services/niumDynamicVerified";
 import { dynamicCustomerMessages, dynamicTransferMessage, maskedDynamicAccount } from "./dynamicPaymentPresentation";
+import { parseQuoteOnly, type QuoteOnly } from "@/services/niumDynamicQuoteOnly";
 
 const field = "h-12 min-w-0 w-full rounded-xl border border-[#d7d7d2] bg-white px-3 text-[#0f2442] disabled:opacity-60 dark:border-white/10 dark:bg-[#10141b] dark:text-white";
 const button = "h-12 rounded-full bg-[#15803d] px-7 text-white hover:bg-[#166534]";
@@ -58,6 +59,21 @@ export function DynamicReferenceValues({ reference, expired = false }: { referen
   </section>;
 }
 
+export function DynamicQuoteOnlyValues({ quote, expired }: { quote: QuoteOnly; expired: boolean }) {
+  const q = parseQuoteOnly(quote);
+  if (!q) return null;
+  return <section aria-label="Provider quote" className="space-y-3">
+    <p className={muted}>{expired ? dynamicCustomerMessages.expired : "Quote only. Complete payment details to review final transfer terms."}</p>
+    <FinancialRows rows={[["Quoted USD principal", expired ? unavailable : displayMoney("USD", q.quote.source_amount)],
+      ["Quoted payout amount", expired ? unavailable : displayMoney(q.destination_currency, q.quote.destination_amount)],
+      ["Exchange rate", expired ? unavailable : `1 USD = ${q.quote.rate} ${q.destination_currency}`],
+      ["Transfer fee", "Unverified"], ["Total USD debit", "Unverified"]]} />
+    <p className={muted}>USD principal excludes any unverified fees. Payout is a quote reference; final terms are shown for review.</p>
+    {q.payout_rail === "SWIFT" && <p className={muted}>{swiftDisclosure}</p>}
+    <p className={muted}>Quote expires {quoteExpiry(q.quote.expires_at)}</p>
+  </section>;
+}
+
 export function DynamicFinancialValues({ candidate, method, expired = false }: {
   candidate: PreparationCandidate | VerifiedPayment | null; method?: string | null; expired?: boolean;
 }) {
@@ -91,13 +107,13 @@ export function DynamicDetails({ payment: p, onBack, onReview, receivingAccounts
   const verifiedQuote = parseVerifiedPayment(p.quote);
   const method = p.selected?.payout_method ?? p.options?.receiving_account?.payout_method;
   const currency = p.selected?.currency ?? p.currency;
-  const canReview = !!verifiedQuote && !p.locked && !p.busy && p.quoteState === "valid" && !p.expired
-    && !p.balanceError && !invalidInstruction && !p.invalidPurpose;
+  const canReview = (!!verifiedQuote || !!parseQuoteOnly(p.rateQuote)) && !p.locked && !p.busy && p.quoteState === "valid" && !p.expired
+    && !p.balanceError && !invalidInstruction && !p.invalidPurpose && p.purposeStatus === "ready";
   const selectedId = p.selected?.id ?? p.options?.beneficiary.id;
   const alternatives = receivingAccounts.filter((account) => account.id !== selectedId);
   const status = p.expired ? dynamicCustomerMessages.expired : {
-    idle: "Enter an amount and complete your payment details.", debouncing: "Updating your quote…", loading: "Getting your quote…",
-    valid: verifiedQuote ? "Your quote is ready to review." : "Transfer details are currently unavailable.",
+    idle: "Enter either amount to get a quote.", debouncing: "Updating your quote…", loading: "Getting your quote…",
+    valid: verifiedQuote ? "Your quote is ready to review." : p.rateQuote ? "Quote ready. Complete payment details to review." : "Transfer details are currently unavailable.",
     unavailable: p.busy ? "Loading transfer details…" : dynamicCustomerMessages.unavailable,
     expired: dynamicCustomerMessages.expired, insufficient_funds: dynamicCustomerMessages.insufficient,
     connection_error: dynamicCustomerMessages.temporary, invalid_amount: "Enter a valid amount.",
@@ -126,7 +142,7 @@ export function DynamicDetails({ payment: p, onBack, onReview, receivingAccounts
           inputMode="decimal" autoComplete="off" value={p.sendAmount} placeholder={amountPlaceholder(p.sourceScale) || "—"}
           disabled={p.locked || !p.currency || !p.amountModes.includes("SOURCE_AMOUNT")}
           onChange={(e) => p.changeSendAmount(e.target.value)} />
-        <span id="dynamic-send-help" className={muted}>Available: {displayMoney("USD", p.availableBalance)}</span>
+        <span id="dynamic-send-help" className={muted}>Available: {displayMoney("USD", p.availableBalance)}. Quote-only USD amounts are principal; fees and total debit are verified at review.</span>
       </label>
       <label className="grid min-w-0 gap-3 rounded-2xl border border-[#d7d7d2] p-4 focus-within:border-[#15803d] sm:p-5 dark:border-white/10">
         <span className="flex items-center justify-between gap-2 font-medium">{method === "SWIFT" ? `Payout amount in ${currency}` : "Recipient gets"} <span className="rounded-md bg-[#f3fdf9] px-2 py-1 text-sm text-[#0f2442]">{currency || "—"}</span></span>
@@ -134,7 +150,7 @@ export function DynamicDetails({ payment: p, onBack, onReview, receivingAccounts
           inputMode="decimal" autoComplete="off" value={p.receiveAmount} placeholder={amountPlaceholder(p.destinationScale) || "—"}
           disabled={p.locked || !p.currency || !p.amountModes.includes("DESTINATION_AMOUNT")}
           onChange={(e) => p.changeReceiveAmount(e.target.value)} />
-        <span id="dynamic-receive-help" className={muted}>{method === "SWIFT" ? "Intermediary bank charges may reduce what your recipient receives." : "The recipient amount is shown with your quote."}</span>
+        <span id="dynamic-receive-help" className={muted}>{method === "SWIFT" ? "Intermediary bank charges may reduce what your recipient receives." : "Quoted payout reference. Final recipient terms are shown at review."}</span>
       </label>
     </div>
     <p role="status" aria-live="polite" className={muted}>{status}</p>
@@ -167,13 +183,14 @@ export function DynamicDetails({ payment: p, onBack, onReview, receivingAccounts
         && <p role="alert" className={`${muted} sm:col-span-2`}>{invalidInstruction}</p>}
     </section>
     <section aria-label="Quoted payment" className="space-y-4 border-t border-[#e4e9f2] pt-5 dark:border-white/10">
-      {p.referenceQuote ? <DynamicReferenceValues reference={p.referenceQuote} expired={p.expired} />
+      {p.rateQuote && !p.quote ? <DynamicQuoteOnlyValues quote={p.rateQuote} expired={p.expired} />
+        : p.referenceQuote ? <DynamicReferenceValues reference={p.referenceQuote} expired={p.expired} />
         : <DynamicFinancialValues candidate={p.quote} method={method} expired={p.expired} />}
       {p.balanceError && <p role="alert" className={muted}>{p.balanceError}</p>}
     </section>
     <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
-      <Button variant="outline" className="h-12 rounded-full" disabled={p.locked || p.busy || !p.amount || !!invalidInstruction || !!p.invalidPurpose}
-        onClick={() => void p.getQuote()}>{p.busy && p.quoteState === "loading" ? "Getting quote…" : p.quote || p.referenceQuote || p.expired ? "Refresh quote" : "Get quote"}</Button>
+      <Button variant="outline" className="h-12 rounded-full" disabled={p.locked || p.busy || !p.amount}
+        onClick={() => void p.getQuote()}>{p.busy && p.quoteState === "loading" ? "Getting quote…" : p.quote || p.rateQuote || p.referenceQuote || p.expired ? "Refresh quote" : "Get quote"}</Button>
       <Button className={button} disabled={!canReview} onClick={onReview}>Review transfer</Button>
     </div>
   </div>;

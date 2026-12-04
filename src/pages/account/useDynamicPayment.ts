@@ -15,6 +15,8 @@ import { parsePreparationCandidate, parsePreparationOptions, preparationAmountEr
 import { verifiedDestination, parseVerifiedOptions, parseVerifiedPayment, parseReferencePayment, isVerifiedPayment, sameVerifiedInstruction, verifiedQuote, verifiedReview, verifiedConfirm,
   type ReferencePayment, type VerifiedPayment, type VerifiedConfirmation } from "@/services/niumDynamicVerified";
 
+import { dynamicQuoteOnly, parseQuoteOnly, sameQuoteOnlyInput, type QuoteOnly } from "@/services/niumDynamicQuoteOnly";
+
 import { dynamicCustomerMessages, dynamicErrorMessage, dynamicReasonMessage } from "./dynamicPaymentPresentation";
 
 type QuoteState = "idle" | "debouncing" | "loading" | "valid" | "unavailable" | "expired" | "insufficient_funds" | "connection_error" | "invalid_amount";
@@ -43,6 +45,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const [instruction, setInstruction] = useState<DynamicInstruction>({ purpose_code: "", source_of_funds: "", comment: "" });
   const [purposes, setPurposes] = useState<PurposeState>({ scope: "", status: "idle", options: [] });
   const [options, setOptions] = useState<DynamicOptions | null>(null);
+  const [storedRate, setRate] = useState<{ scope: string; value: QuoteOnly } | null>(null);
   const [storedQuote, setQuote] = useState<PreparationCandidate | VerifiedPayment | null>(null);
   const [storedReview, setReview] = useState<PreparationCandidate | VerifiedPayment | null>(null);
   const [storedReference, setReference] = useState<{ scope: string; value: ReferencePayment } | null>(null);
@@ -121,6 +124,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const scope = JSON.stringify([beneficiaryScope, fundingBinding, currency, payoutRail, sourceScale, destinationScale, amountModes, mode, amount, instruction]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
+  const rateQuote = storedRate?.scope === scope ? storedRate.value : null;
   const quote = quoteScope.current === scope ? storedQuote : null;
   const referenceQuote = storedReference?.scope === scope ? storedReference.value : null;
   const review = quote ? storedReview : null;
@@ -128,7 +132,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const acceptanceBinding = verified ? `${scope}:${review.authority_id}:${review.authority_fingerprint}:${review.review_fingerprint}:${JSON.stringify(review.financial_values)}` : "";
   const confirmationUnavailableReason = (quote || review) && !isVerifiedPayment(quote) ? dynamicCustomerMessages.temporary : "";
   const accepted = !!acceptanceBinding && acceptedScope === acceptanceBinding;
-  const quoteDeadline = quote?.financial_valid_until ?? referenceQuote?.quote.expires_at;
+  const quoteDeadline = quote?.financial_valid_until ?? rateQuote?.quote.expires_at ?? referenceQuote?.quote.expires_at;
   const expired = !!quoteDeadline && Date.parse(quoteDeadline) <= Math.max(now, Date.now());
   const reviewExpired = !!review?.financial_valid_until && Date.parse(review.financial_valid_until) <= Math.max(now, Date.now());
   const exactWalletBalance = fitsScale(wallet?.available_balance, 8);
@@ -136,8 +140,8 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const balanceError = wallet && !exactWalletBalance ? "Your USD balance is currently unavailable. Please refresh your balances."
     : debit ? walletDebitError(debit, wallet?.available_balance) : "";
   const displayValues = isVerifiedPayment(quote) ? quote.financial_values : null;
-  const sendAmount = mode === "SOURCE_AMOUNT" ? amount : displayValues?.total_usd_debit ?? "";
-  const receiveAmount = mode === "DESTINATION_AMOUNT" ? amount : (isVerifiedPayment(quote) ? verifiedDestination(quote) : "");
+  const sendAmount = mode === "SOURCE_AMOUNT" ? amount : displayValues?.total_usd_debit ?? (!expired ? rateQuote?.quote.source_amount : "") ?? "";
+  const receiveAmount = mode === "DESTINATION_AMOUNT" ? amount : (isVerifiedPayment(quote) ? verifiedDestination(quote) : !expired ? rateQuote?.quote.destination_amount ?? "" : "");
   const input: PreparationInput | null = available && wallet ? {
     provider_account_id: preparation.provider_account_id, balance_id: wallet.id, beneficiary_id: beneficiaryId,
     destination_country: preparation.destination_country, destination_currency: currency, payout_rail: payoutRail,
@@ -161,7 +165,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     ++generation.current;
     requestIdentity.current = null; reviewFlight.current = false;
     pendingQuote.current = null;
-    setSaved(null); setTransfer(null); setQuote(null); setReview(null); setOptions(null);
+    setSaved(null); setTransfer(null); setRate(null); setQuote(null); setReview(null); setOptions(null);
     setReady(false); setBusy(false); setQuoting(false); setCurrency(""); setActivity([]); setError("");
     setRefusalCodes([]);
     setMode("SOURCE_AMOUNT"); setAmount(""); setInstruction({ purpose_code: "", source_of_funds: "", comment: "" });
@@ -194,7 +198,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     ++generationRef.current; pendingQuote.current = null;
     requestIdentity.current = null; reviewFlight.current = false;
     setQuoting(false);
-    setQuote(null); setReview(null); setOptions(null); setCurrency("");
+    setRate(null); setQuote(null); setReview(null); setOptions(null); setCurrency("");
     setRefusalCodes([]);
     setAmount(""); setInstruction({ purpose_code: "", source_of_funds: "", comment: "" });
     if (!beneficiaryId || saved) { setBusy(false); return; }
@@ -278,7 +282,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     cancelQuoteWork(); setQuoteFailure("idle");
     ++generation.current; pendingQuote.current = null;
     reviewFlight.current = false;
-    setQuoting(false); setBusy(false); setQuote(null); setReview(null); setReference(null); setError("");
+    setQuoting(false); setBusy(false); setRate(null); setQuote(null); setReview(null); setReference(null); setError("");
     setRefusalCodes([]);
   };
 
@@ -332,7 +336,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       }
     }
   };
-  const getQuote = async () => {
+  const prepareTerms = async () => {
     if (debounceTimer.current !== null) clearTimeout(debounceTimer.current);
     debounceTimer.current = null;
     if (!sameIdentity || currentIdentity.current !== identity || currentScope.current !== scope || lookupActive.current || busy || pendingQuote.current !== null || saved || !ready || !canWrite || !currency
@@ -353,7 +357,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     pendingQuote.current = version;
     const controller = new AbortController(); quoteAbort.current = controller;
     setQuoteFailure("loading");
-    setAcceptedScope(""); setBusy(true); setQuoting(true); setError(""); setRefusalCodes([]); setQuote(null); setReview(null);
+    setAcceptedScope(""); setBusy(true); setQuoting(true); setError(""); setRefusalCodes([]); setRate(null); setQuote(null); setReview(null);
     setReference(null);
     try {
       if (requestIdentity.current?.scope !== requestedScope) requestIdentity.current = { scope: requestedScope,
@@ -378,6 +382,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       }
       quoteScope.current = requestedScope;
       setQuote(result); setQuoteFailure("idle");
+      return result;
     } catch (failure) {
       if (generation.current === version && currentScope.current === requestedScope && !controller.signal.aborted) {
         reportError(failure);
@@ -394,11 +399,46 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       }
     }
   };
+  const getQuote = async () => {
+    if (!verifiedOptions) { await prepareTerms(); return; }
+    if (debounceTimer.current !== null) clearTimeout(debounceTimer.current);
+    debounceTimer.current = null;
+    if (!sameIdentity || currentIdentity.current !== identity || currentScope.current !== scope || lookupActive.current
+      || busy || pendingQuote.current !== null || saved || !ready || !canWrite || !available || !input || !currency) return;
+    const validation = preparationAmountError(amount, mode === "SOURCE_AMOUNT" ? sourceScale : destinationScale);
+    if (validation || !amountModes.includes(mode)) { setQuoteFailure("invalid_amount"); setError(validation || "This amount field is unavailable."); return; }
+    const version = ++generation.current;
+    const requestedScope = scope;
+    const controller = new AbortController(); quoteAbort.current = controller;
+    pendingQuote.current = version;
+    setAcceptedScope(""); setRate(null); setQuote(null); setReview(null); setReference(null);
+    setBusy(true); setQuoting(true); setQuoteFailure("loading"); setError(""); setRefusalCodes([]);
+    const { instruction: _instruction, ...selectors } = input;
+    try {
+      const response = await dynamicQuoteOnly(auth, selectors, controller.signal);
+      if (version !== generation.current || currentScope.current !== requestedScope) return;
+      const result = parseQuoteOnly(response);
+      if (!result || !sameQuoteOnlyInput(result, selectors)) throw new Error("The quote does not match this payment.");
+      if (Date.parse(result.quote.expires_at) <= Date.now()) { setQuoteFailure("expired"); return; }
+      setRate({ scope: requestedScope, value: result }); setQuoteFailure("idle");
+    } catch (failure) {
+      if (version === generation.current && currentScope.current === requestedScope && !controller.signal.aborted) {
+        reportError(failure);
+        const reasons = failure instanceof ApiRequestError ? reasonCodes(failure.payload?.reason_codes) : [];
+        setQuoteFailure(reasons.includes("dynamic_quote_expired") ? "expired"
+          : failure instanceof TypeError || (failure instanceof ApiRequestError && failure.status === 0) ? "connection_error" : "unavailable");
+      }
+    } finally {
+      if (version === generation.current && currentScope.current === requestedScope) {
+        pendingQuote.current = null; quoteAbort.current = null; setBusy(false); setQuoting(false);
+      }
+    }
+  };
   const autoQuote = useRef(getQuote);
   autoQuote.current = getQuote;
   useEffect(() => {
-    if (editRevision === 0 || !amount || saved || !canWrite || !available || !currency
-      || purposeStatus !== "ready" || instructionError(instruction) || invalidPurpose) return;
+    if (editRevision === 0 || !amount || saved || !canWrite || !available || !currency) return;
+    if (!verifiedOptions && (purposeStatus !== "ready" || instructionError(instruction) || invalidPurpose)) return;
     const validation = preparationAmountError(amount, mode === "SOURCE_AMOUNT" ? sourceScale : destinationScale);
     if (validation) { setError(validation); setQuoteFailure("invalid_amount"); return; }
     const version = generation.current;
@@ -409,34 +449,37 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       if (version === generation.current && requestedScope === currentScope.current) void autoQuote.current();
     }, 500);
     return () => { if (debounceTimer.current !== null) clearTimeout(debounceTimer.current); debounceTimer.current = null; };
-    // Complete user input edits schedule preparation. Projection and clock ticks never do.
-  }, [editRevision, purposeStatus]); // eslint-disable-line react-hooks/exhaustive-deps
+    // User edits schedule quote-only reads. Provider projection and clock ticks never do.
+  }, [editRevision, verifiedOptions ? null : purposeStatus]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const getReview = async () => {
-    if (!sameIdentity || currentIdentity.current !== identity || currentScope.current !== scope || lookupActive.current || reviewFlight.current || busy || saved || !ready || !canWrite || !available || !quote || expired || !input
-      || (quote.financial_valid_until !== null && Date.parse(quote.financial_valid_until) <= Date.now())) return;
-    if (!samePreparationInput(quote, input)) return;
+    if (!sameIdentity || currentIdentity.current !== identity || currentScope.current !== scope || lookupActive.current || reviewFlight.current || busy || saved || !ready || !canWrite || !available || (!quote && !rateQuote) || expired || !input
+      || (quote?.financial_valid_until != null && Date.parse(quote.financial_valid_until) <= Date.now())) return;
+    if (quote && !samePreparationInput(quote, input)) return;
     if (invalidPurpose) { setError(invalidPurpose); return; }
     const invalidInstruction = instructionError(instruction);
     if (invalidInstruction) { setError(invalidInstruction); return; }
     if (balanceError) { setError(balanceError); return; }
+    if (purposeStatus !== "ready") return;
+    const prepared = quote ?? await prepareTerms();
+    if (!prepared || !samePreparationInput(prepared, input) || currentScope.current !== scope) return;
     const version = ++generation.current;
     const requestedScope = scope;
     reviewFlight.current = true;
     const controller = new AbortController(); quoteAbort.current = controller;
     setAcceptedScope(""); setBusy(true); setReview(null); setError(""); setRefusalCodes([]);
     try {
-      const result = isVerifiedPayment(quote)
-        ? await verifiedReview(auth, { ...input, authority_id: quote.authority_id, authority_fingerprint: quote.authority_fingerprint }, controller.signal)
-        : await dynamicFinancialReview(auth, { ...input, financial_snapshot_id: quote.financial_snapshot_id,
-          snapshot_version: quote.snapshot_version, financial_fingerprint: quote.financial_fingerprint, instruction_fingerprint: quote.instruction_fingerprint }, controller.signal);
+      const result = isVerifiedPayment(prepared)
+        ? await verifiedReview(auth, { ...input, authority_id: prepared.authority_id, authority_fingerprint: prepared.authority_fingerprint }, controller.signal)
+        : await dynamicFinancialReview(auth, { ...input, financial_snapshot_id: prepared.financial_snapshot_id,
+          snapshot_version: prepared.snapshot_version, financial_fingerprint: prepared.financial_fingerprint, instruction_fingerprint: prepared.instruction_fingerprint }, controller.signal);
       if (generation.current !== version || currentScope.current !== requestedScope) return;
-      const sameIdentity = isVerifiedPayment(quote) ? isVerifiedPayment(result) && result.status === "REVIEWED"
-        && result.authority_id === quote.authority_id && result.authority_fingerprint === quote.authority_fingerprint && sameVerifiedInstruction(result,input)
-        : !isVerifiedPayment(result) && !!parsePreparationCandidate(result) && result.financial_snapshot_id === quote.financial_snapshot_id
-          && result.snapshot_version === quote.snapshot_version && result.financial_fingerprint === quote.financial_fingerprint;
-      if (!sameIdentity || !samePreparationInput(result,input) || result.instruction_fingerprint !== quote.instruction_fingerprint
-        || JSON.stringify(result.financial_values) !== JSON.stringify(quote.financial_values) || result.financial_valid_until !== quote.financial_valid_until)
+      const sameIdentity = isVerifiedPayment(prepared) ? isVerifiedPayment(result) && result.status === "REVIEWED"
+        && result.authority_id === prepared.authority_id && result.authority_fingerprint === prepared.authority_fingerprint && sameVerifiedInstruction(result,input)
+        : !isVerifiedPayment(result) && !!parsePreparationCandidate(result) && result.financial_snapshot_id === prepared.financial_snapshot_id
+          && result.snapshot_version === prepared.snapshot_version && result.financial_fingerprint === prepared.financial_fingerprint;
+      if (!sameIdentity || !samePreparationInput(result,input) || result.instruction_fingerprint !== prepared.instruction_fingerprint
+        || JSON.stringify(result.financial_values) !== JSON.stringify(prepared.financial_values) || result.financial_valid_until !== prepared.financial_valid_until)
         throw new Error("Reviewed financial terms changed. Prepare the payment again.");
       setReview(result);
       return true;
@@ -494,10 +537,10 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     cancelQuoteWork(); ++generation.current;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  let quoteState: QuoteState = quote ? "valid" : quoteFailure;
-  if (!sameIdentity || !available || !wallet || (balanceError && !exactWalletBalance)) quoteState = "unavailable";
+  let quoteState: QuoteState = quote || rateQuote ? "valid" : quoteFailure;
+  if (!sameIdentity || !available || !wallet) quoteState = "unavailable";
   else if (expired) quoteState = "expired";
-  else if (balanceError) quoteState = "insufficient_funds";
+  else if (balanceError && (!rateQuote || quote)) quoteState = exactWalletBalance ? "insufficient_funds" : "unavailable";
   return { selected, currency: sameIdentity ? currency : "", mode, amount: sameIdentity ? amount : "",
     purposeStatus, purposeOptions, invalidPurpose,
     sendAmount: sameIdentity ? sendAmount : "", receiveAmount: sameIdentity ? receiveAmount : "", instruction,
@@ -509,7 +552,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     lookupRecent: (page = 1) => lookup("recent", "", page), lookupReference: (value: string) => lookup("reference", value),
     lookupId: (value: string) => lookup("id", value),
     sourceCurrency,
-    quoteState,
+    quoteState, rateQuote: sameIdentity ? rateQuote : null,
     availableBalance: typeof wallet?.available_balance === "string" ? wallet.available_balance : null, balanceError,
     available: sameIdentity && available, currencies: sameIdentity ? currencies : [], rails, payoutRail, availabilityReason,
     amountModes: sameIdentity ? amountModes : [], sourceScale, destinationScale, inputPrecisionOnly: !!verifiedOptions,
