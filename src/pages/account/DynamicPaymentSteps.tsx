@@ -154,6 +154,7 @@ export function DynamicDetails({ payment: p, onBack, onReview, receivingAccounts
       </label>
     </div>
     <p role="status" aria-live="polite" className={muted}>{status}</p>
+    {p.definitiveRejection && <p role="status">{p.definitiveRejection}</p>}
     <section aria-label="Payment instructions" className="grid gap-4 sm:grid-cols-2">
       <label className="grid gap-2 text-sm font-medium">Payment purpose
         <select aria-label="Payment purpose" aria-describedby="dynamic-purpose-status" className={field}

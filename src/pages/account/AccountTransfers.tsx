@@ -265,10 +265,18 @@ const AccountTransfers = () => {
   useEffect(() => {
     if (dynamic.saved) { setPaymentFlow("dynamic"); setStep("result"); }
     else if (paymentFlow === "dynamic" && step === "result") {
-      if (dynamic.quote) setStep("details");
+      if (dynamic.definitiveRejection) {
+        const beneficiary = beneficiaryById.get(dynamic.rejectedBeneficiaryId);
+        if (beneficiary && isDynamicBeneficiaryCandidate(beneficiary, providerById.get(beneficiary.provider_id))) {
+          setForm({ ...defaultForm, providerId: String(beneficiary.provider_id), beneficiaryId: String(beneficiary.id),
+            sourceCurrency: "USD", targetCurrency: beneficiary.currency });
+          setStep("details");
+        } else if (!beneficiariesQuery.isLoading && !providersQuery.isLoading) { setForm(defaultForm); setStep("payee"); }
+      } else if (dynamic.quote) setStep("details");
       else { setForm(defaultForm); setPaymentFlow("legacy"); setStep("payee"); }
     }
-  }, [dynamic.saved, dynamic.quote, paymentFlow, step]);
+  }, [dynamic.saved, dynamic.quote, dynamic.definitiveRejection, dynamic.rejectedBeneficiaryId, paymentFlow, step,
+    beneficiaryById, providerById, beneficiariesQuery.isLoading, providersQuery.isLoading]);
 
   useEffect(() => {
     if (dynamic.transfer) {
@@ -722,6 +730,7 @@ const AccountTransfers = () => {
 
                 {dynamic.error && <div role="alert" className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">{dynamic.error}</div>}
 
+                {step === "payee" && dynamic.definitiveRejection && <p role="status">{dynamic.definitiveRejection}</p>}
                 {step === "payee" && (
                   <PayeeStep
                     search={search}

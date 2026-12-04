@@ -17,6 +17,8 @@ import { verifiedDestination, parseVerifiedOptions, parseVerifiedPayment, parseR
 
 import { dynamicQuoteOnly, parseQuoteOnly, sameQuoteOnlyInput, type QuoteOnly } from "@/services/niumDynamicQuoteOnly";
 
+import { canonicalConfirmationRequest, dynamicConfirmationOutcome, matchDefinitiveRejection } from "@/services/niumDynamicConfirmationOutcome";
+
 import { dynamicCustomerMessages, dynamicErrorMessage, dynamicReasonMessage } from "./dynamicPaymentPresentation";
 
 type QuoteState = "idle" | "debouncing" | "loading" | "valid" | "unavailable" | "expired" | "insufficient_funds" | "connection_error" | "invalid_amount";
@@ -51,7 +53,12 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const [storedReference, setReference] = useState<{ scope: string; value: ReferencePayment } | null>(null);
   const [acceptedScope, setAcceptedScope] = useState("");
   const submitFlight = useRef(false);
-  const [saved, setSaved] = useState<Saved | null>(null);
+  const [saved, updateSaved] = useState<Saved | null>(null);
+  const savedRef = useRef<Saved | null>(null);
+  const setSaved = (value: Saved | null) => { savedRef.current = value; updateSaved(value); };
+  const [definitiveRejection, setDefinitiveRejection] = useState("");
+  const [rejectedBeneficiaryId, setRejectedBeneficiaryId] = useState<number | null>(null);
+  const [preparationRevision, setPreparationRevision] = useState(0);
   const [transfer, setTransfer] = useState<DynamicTransfer | null>(null);
   const [activity, setActivity] = useState<DynamicTransfer[]>([]);
   const [busy, setBusy] = useState(false);
@@ -167,7 +174,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     pendingQuote.current = null;
     setSaved(null); setTransfer(null); setRate(null); setQuote(null); setReview(null); setOptions(null);
     setReady(false); setBusy(false); setQuoting(false); setCurrency(""); setActivity([]); setError("");
-    setRefusalCodes([]);
+    setRefusalCodes([]); setDefinitiveRejection(""); setRejectedBeneficiaryId(null);
     setMode("SOURCE_AMOUNT"); setAmount(""); setInstruction({ purpose_code: "", source_of_funds: "", comment: "" });
     if (!auth.userId || !auth.token) return;
     try {
@@ -219,7 +226,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     }).catch((failure) => { if (active && currentBeneficiaryScope.current === beneficiaryScope) reportError(failure); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; cancelQuoteWork(); ++generationRef.current; pendingQuote.current = null; };
-  }, [beneficiaryScope]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [beneficiaryScope, preparationRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let active = true;
@@ -249,7 +256,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       }
     });
     return () => { active = false; };
-  }, [beneficiaryScope]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [beneficiaryScope, preparationRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!sameIdentity || !saved?.id || !auth.token) return;
@@ -292,6 +299,30 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     // Balance amounts do not alter the request identity; exact fund guards recheck them.
   }, [fundingBinding]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const releaseDefinitiveRejection = async (raw: unknown, retained: Saved, startedIdentity: string, startedGeneration: number) => {
+    if (!retained.request || !("authority_id" in retained.request) || retained.id) return false;
+    const receipt = await matchDefinitiveRejection(raw, auth.userId, retained.request);
+    if (!receipt || currentIdentity.current !== startedIdentity || generation.current !== startedGeneration
+      || savedRef.current !== retained) return false;
+    // A different/new saved browser record must never be cleared by an old asynchronous response.
+    const rawSaved = sessionStorage.getItem(storageKey);
+    if (!rawSaved) throw new Error("Saved recovery data is unavailable. Keep checking the original reference.");
+    const disk = JSON.parse(rawSaved) as Saved;
+    if (!disk.request || !("authority_id" in disk.request) || disk.id
+      || canonicalConfirmationRequest(auth.userId, disk.request) !== canonicalConfirmationRequest(auth.userId, retained.request)) return false;
+    if (sessionStorage.getItem(storageKey) !== rawSaved) return false;
+    // Storage removal must succeed before releasing the in-memory lock.
+    sessionStorage.removeItem(storageKey);
+    if (sessionStorage.getItem(storageKey) !== null) throw new Error("Browser recovery storage could not be cleared. Keep checking the original reference.");
+    setRejectedBeneficiaryId(retained.request.beneficiary_id);
+    invalidate(); requestIdentity.current = null; setAcceptedScope(""); setSaved(null); setTransfer(null);
+    setAmount(""); setInstruction({ purpose_code: "", source_of_funds: "", comment: "" });
+    setDefinitiveRejection((receipt.reason_code === "dynamic_insufficient_available_funds" ? "Your available balance changed. "
+      : receipt.reason_code === "dynamic_confirmation_evidence_expired" || receipt.reason_code === "dynamic_quote_expired" ? "The reviewed terms expired. " : "") + "This transfer was not submitted and cannot be sent using its previous confirmation. Prepare a new quote, review the terms and accept them before confirming.");
+    setRecoveryError(""); setReady(true); setPreparationRevision((value) => value + 1);
+    return true;
+  };
+
   // Recovery is GET-only. A failed or empty lookup never authorizes another POST.
   const lookup = async (kind: "recent" | "reference" | "id", value = "", page = 1) => {
     if (!auth.userId || !auth.token || lookupActive.current || !sameIdentity || currentIdentity.current !== identity) return;
@@ -302,9 +333,21 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       setRecoveryError("Please check your saved transfer before opening another."); return;
     }
     const startedIdentity = identity;
+    const startedGeneration = generation.current;
+    const retained = saved;
     const version = ++lookupSequence.current;
     lookupActive.current = true; setRecovering(true); setRecoveryError("");
     try {
+      if (kind === "reference" && retained?.request && "authority_id" in retained.request && !retained.id) {
+        // Old saved formats contain the full request; no storage schema upgrade is needed.
+        // Outcome failures do not prevent the original committed-transfer status lookup.
+        let outcome: unknown;
+        try { outcome = await dynamicConfirmationOutcome(auth, value); } catch { outcome = null; }
+        if (currentIdentity.current !== startedIdentity || lookupSequence.current !== version) return;
+        if (await releaseDefinitiveRejection(outcome, retained, startedIdentity, startedGeneration)) return;
+        if (currentIdentity.current !== startedIdentity || lookupSequence.current !== version
+          || generation.current !== startedGeneration || savedRef.current !== retained) return;
+      }
       let result: DynamicTransfer;
       if (kind === "id") {
         result = await dynamicStatus(auth, value);
@@ -504,6 +547,8 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       review_fingerprint: review.review_fingerprint, client_reference: requestIdentity.current.reference, accepted: true };
     const retained: Saved = { request: body };
     const startedIdentity = identity;
+    const startedGeneration = generation.current;
+    setDefinitiveRejection("");
     submitFlight.current = true;
     // Persist before POST. An ambiguous response always retains this identity and uses GET recovery.
     try { sessionStorage.setItem(storageKey,JSON.stringify(retained)); }
@@ -519,7 +564,19 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       const completed: Saved = { request: body,id: result.id };
       setSaved(completed); setTransfer(result); rememberActivity(result);
       sessionStorage.setItem(storageKey,JSON.stringify(completed));
-    } catch (failure) { if (currentIdentity.current === startedIdentity) reportError(failure, true); }
+    } catch (failure) {
+      if (currentIdentity.current === startedIdentity) {
+        try {
+          if (failure instanceof ApiRequestError && await releaseDefinitiveRejection(failure.payload, retained, startedIdentity, startedGeneration)) return;
+        } catch (cleanupFailure) {
+          if (currentIdentity.current === startedIdentity && generation.current === startedGeneration && savedRef.current?.request === body)
+            reportError(cleanupFailure, true);
+          return;
+        }
+        if (currentIdentity.current === startedIdentity && generation.current === startedGeneration && savedRef.current?.request === body)
+          reportError(failure, true);
+      }
+    }
     finally { submitFlight.current = false; if (currentIdentity.current === startedIdentity) setBusy(false); }
   };
   const startAnother = () => {
@@ -547,6 +604,8 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     options: sameIdentity ? options : null, quote: sameIdentity ? quote : null, review: sameIdentity ? review : null,
     ...({ referenceQuote: sameIdentity ? referenceQuote : null } as { referenceQuote?: ReferencePayment | null }),
     accepted: sameIdentity && accepted, saved: sameIdentity ? saved : null, transfer: sameIdentity ? transfer : null,
+    definitiveRejection: sameIdentity ? definitiveRejection : "",
+    rejectedBeneficiaryId: sameIdentity ? rejectedBeneficiaryId : null,
     recoveryBeneficiaryId: sameIdentity ? recoveryBeneficiaryId : undefined,
     recoveryPage: sameIdentity ? recoveryPage : null, recoveryError: sameIdentity ? recoveryError : "", recovering,
     lookupRecent: (page = 1) => lookup("recent", "", page), lookupReference: (value: string) => lookup("reference", value),
