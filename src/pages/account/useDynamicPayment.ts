@@ -12,7 +12,7 @@ import { fitsScale, hasControlCharacters, instructionError, purposeCodeError, ma
 import { parsePreparationCandidate, parsePreparationOptions, preparationAmountError, samePreparationInput,
   type PreparationCandidate, type PreparationInput } from "@/services/niumDynamicPreparation";
 
-import { verifiedDestination, parseVerifiedOptions, parseVerifiedPayment, parseReferencePayment, isVerifiedPayment, sameVerifiedInstruction, verifiedQuote, verifiedReview, verifiedConfirm,
+import { verifiedDestination, parseVerifiedOptions, parseVerifiedPayment, parseReferencePayment, isVerifiedPayment, sameVerifiedInstruction, sameFinancialValues, verifiedQuote, verifiedReview, verifiedConfirm,
   type ReferencePayment, type VerifiedPayment, type VerifiedConfirmation } from "@/services/niumDynamicVerified";
 
 import { dynamicQuoteOnly, parseQuoteOnly, sameQuoteOnlyInput, type QuoteOnly } from "@/services/niumDynamicQuoteOnly";
@@ -479,7 +479,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
         : !isVerifiedPayment(result) && !!parsePreparationCandidate(result) && result.financial_snapshot_id === prepared.financial_snapshot_id
           && result.snapshot_version === prepared.snapshot_version && result.financial_fingerprint === prepared.financial_fingerprint;
       if (!sameIdentity || !samePreparationInput(result,input) || result.instruction_fingerprint !== prepared.instruction_fingerprint
-        || JSON.stringify(result.financial_values) !== JSON.stringify(prepared.financial_values) || result.financial_valid_until !== prepared.financial_valid_until)
+        || !sameFinancialValues(result.financial_values, prepared.financial_values) || result.financial_valid_until !== prepared.financial_valid_until)
         throw new Error("Reviewed financial terms changed. Prepare the payment again.");
       setReview(result);
       return true;

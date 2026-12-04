@@ -1,6 +1,6 @@
 import { requestApi } from "./apiClient";
 import type { DynamicInstruction, DynamicTransfer } from "./niumDynamicService";
-import type { PreparationInput, PreparationScope } from "./niumDynamicPreparation";
+import type { PreparationCandidate, PreparationInput, PreparationScope } from "./niumDynamicPreparation";
 
 export const verifiedVersion = "nium-dynamic-verified-payment-v2";
 export const swiftVerifiedVersion = "nium-dynamic-verified-payment-v3";
@@ -45,6 +45,42 @@ export type SwiftVerifiedPayment = VerifiedPaymentCommon & {
     fee_absence: PublicFeeProof & { version: "NIUM_FX_ONLY_WALLET_FEES_V2"; fee_scope: "WALLET_ONLY"; swift_fee: typeof swiftCharge } };
 };
 export type VerifiedPayment = LocalVerifiedPayment | SwiftVerifiedPayment;
+// Retain the nonexecutable candidate comparison path as well as validated V2/V3 terms.
+type FinancialValues = VerifiedPayment["financial_values"] | PreparationCandidate["financial_values"];
+export function sameFinancialValues(left: FinancialValues, right: FinancialValues): boolean {
+  const leftAncestors = new WeakSet<object>();
+  const rightAncestors = new WeakSet<object>();
+  const equal = (a: unknown, b: unknown): boolean => {
+    if (a === null || b === null) return a === b;
+    if (typeof a !== typeof b) return false;
+    if (typeof a === "string" || typeof a === "boolean") return a === b;
+    if (typeof a === "number") return Number.isFinite(a) && Number.isFinite(b) && Object.is(a, b);
+    if (typeof a !== "object" || typeof b !== "object") return false;
+    const array = Array.isArray(a);
+    if (array !== Array.isArray(b)) return false;
+    const plain = (value: object) => Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null;
+    if (array ? Object.getPrototypeOf(a) !== Array.prototype || Object.getPrototypeOf(b) !== Array.prototype
+      || a.length !== (b as unknown[]).length : !plain(a) || !plain(b)) return false;
+    if (leftAncestors.has(a) || rightAncestors.has(b)) return false;
+    const keys = (value: object) => Reflect.ownKeys(value).filter((key) => !array || key !== "length");
+    const aKeys = keys(a), bKeys = keys(b);
+    if (aKeys.length !== bKeys.length || (array && aKeys.length !== a.length)) return false;
+    leftAncestors.add(a); rightAncestors.add(b);
+    try {
+      return aKeys.every((key) => {
+        if (typeof key !== "string") return false;
+        // Arrays must be dense JSON lists, with no additional own properties.
+        if (array && (!/^(0|[1-9]\d*)$/.test(key) || Number(key) >= a.length)) return false;
+        const x = Object.getOwnPropertyDescriptor(a, key), y = Object.getOwnPropertyDescriptor(b, key);
+        return !!x && !!y && x.enumerable && y.enumerable && "value" in x && "value" in y && equal(x.value, y.value);
+      });
+    } finally {
+      leftAncestors.delete(a); rightAncestors.delete(b);
+    }
+  };
+  // Unsupported objects, accessors, cycles and non-JSON scalars never authorize review.
+  try { return equal(left, right); } catch { return false; }
+}
 export const verifiedDestination = (v: VerifiedPayment): string => v.payout_rail === "SWIFT"
   ? v.financial_values.quoted_destination_amount : v.financial_values.recipient_net;
 export type ReferencePayment = PreparationScope & {
