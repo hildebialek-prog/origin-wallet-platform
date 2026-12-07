@@ -6,13 +6,15 @@ export const dynamicCustomerMessages = {
   unavailable: "This receiving account is currently unavailable for this transfer.",
   temporary: "We couldn't retrieve the transfer details. Please try again.",
   expired: "Your exchange rate has expired. Please refresh your quote.",
+  authorityExpired: "Your reviewed transfer terms have expired. Please refresh and review them again.",
   changed: "Your transfer details have changed. Please refresh your quote and review it again.",
   insufficient: "Your available USD balance is insufficient for this transfer.",
   uncertain: "Your transfer status is being checked. Please do not submit another transfer.",
 };
 
 const reasonMessages: Record<string, string> = {};
-for (const reason of ["dynamic_quote_expired", "dynamic_confirmation_evidence_expired"]) reasonMessages[reason] = dynamicCustomerMessages.expired;
+reasonMessages.dynamic_quote_expired = dynamicCustomerMessages.expired;
+reasonMessages.dynamic_confirmation_evidence_expired = dynamicCustomerMessages.authorityExpired;
 for (const reason of ["dynamic_financial_terms_changed", "dynamic_review_binding_changed", "dynamic_quote_binding_changed"]) reasonMessages[reason] = dynamicCustomerMessages.changed;
 for (const reason of ["dynamic_registered_account_customer_scope_unavailable", "dynamic_registered_account_payload_changed",
   "dynamic_corridor_unsupported", "dynamic_customer_corridor_not_permitted", "dynamic_customer_corridor_ambiguous",
@@ -77,6 +79,6 @@ export function dynamicTransferMessage(transfer: DynamicTransfer): string {
     case "failed": case "requires_attention": return "This transfer needs attention. Please contact support before sending it again.";
     case "pending_provider_confirmation": return dynamicCustomerMessages.uncertain;
     case "reconciled": return "Your payment has been processed. Recipient delivery is still being checked.";
-    default: return "Your transfer is being processed. Please do not submit another transfer.";
+    default: return "Your transfer is being processed. Track its progress in Transactions.";
   }
 }

@@ -92,8 +92,8 @@ export function DynamicFinancialValues({ candidate, method, expired = false }: {
     ]} />
     <DynamicRecipientAmount currency={c?.destination_currency ?? candidate?.destination_currency ?? ""}
       amount={c ? verifiedDestination(c) : undefined} method={c?.payout_rail ?? method} />
-    {c && <p className={muted}>{expired ? dynamicCustomerMessages.expired
-      : <>Quote valid until <time dateTime={c.financial_valid_until}>{quoteExpiry(c.financial_valid_until)}</time></>}</p>}
+    {c && <p className={muted}>{expired ? dynamicCustomerMessages.authorityExpired
+      : <>Reviewed terms valid until <time dateTime={c.financial_valid_until}>{quoteExpiry(c.financial_valid_until)}</time></>}</p>}
     <p className={muted}>Origin Wallet service fee: USD 0. No added FX markup.</p>
     {c?.payout_rail === "SWIFT" && <p className={muted}>FX pricing is included in the Nium exchange rate.</p>}
   </div>;
@@ -111,11 +111,11 @@ export function DynamicDetails({ payment: p, onBack, onReview, receivingAccounts
     && !p.balanceError && !invalidInstruction && !p.invalidPurpose && p.purposeStatus === "ready";
   const selectedId = p.selected?.id ?? p.options?.beneficiary.id;
   const alternatives = receivingAccounts.filter((account) => account.id !== selectedId);
-  const status = p.expired ? dynamicCustomerMessages.expired : {
+  const status = p.expired ? (verifiedQuote ? dynamicCustomerMessages.authorityExpired : dynamicCustomerMessages.expired) : {
     idle: "Enter either amount to get a quote.", debouncing: "Updating your quote…", loading: "Getting your quote…",
     valid: verifiedQuote ? "Your quote is ready to review." : p.rateQuote ? "Quote ready. Complete payment details to review." : "Transfer details are currently unavailable.",
     unavailable: p.busy ? "Loading transfer details…" : dynamicCustomerMessages.unavailable,
-    expired: dynamicCustomerMessages.expired, insufficient_funds: dynamicCustomerMessages.insufficient,
+    expired: verifiedQuote ? dynamicCustomerMessages.authorityExpired : dynamicCustomerMessages.expired, insufficient_funds: dynamicCustomerMessages.insufficient,
     connection_error: dynamicCustomerMessages.temporary, invalid_amount: "Enter a valid amount.",
   }[p.quoteState];
   return <div className="mx-auto min-w-0 max-w-3xl space-y-6">
@@ -236,8 +236,8 @@ export function DynamicResult({ payment: p, onNewPayment }: { payment: DynamicPa
       <p className={`${muted} break-all`}>Transfer ID: {t.id}</p></>}
     {p.saved && !t && <p role="status">{dynamicCustomerMessages.uncertain}</p>}
     {p.saved?.id && <Button variant="outline" onClick={p.refreshStatus}>Refresh payment status</Button>}
-    {p.saved?.id && t && ["paid", "cancelled", "refunded"].includes(t.status)
-      && <Button className={button} disabled={p.busy} onClick={onNewPayment}>Start another payment</Button>}
+    {p.saved?.id && t && p.saved.id === t.id
+      && <Button className={button} disabled={p.busy} onClick={onNewPayment}>New transfer</Button>}
     {p.saved?.request && !p.saved.id && <><p className={`${muted} break-all`}>Transfer reference: {p.saved.request.client_reference}</p>
       <Button className={button} disabled={p.busy} onClick={() => void p.lookupReference(p.saved!.request!.client_reference)}>Check transfer status</Button></>}
   </section>;

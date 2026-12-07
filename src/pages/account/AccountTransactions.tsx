@@ -18,7 +18,8 @@ import {
 } from "@/components/ui/select";
 import { getProviders, type ProviderSummary } from "@/services/fxOrderService";
 import {
-  getTransactions,
+  getTransactionActivity,
+  getTransactionActivityDetail,
   syncProviderTransactions,
   type Transaction,
 } from "@/services/moneyMovementService";
@@ -33,6 +34,9 @@ const directionClassName = (direction?: string | null) => {
 };
 
 const transactionAmount = (transaction: Transaction) => {
+  if (transaction.payment && transaction.payment.posted_debit === null)
+    return `Authorized ${formatAmount(transaction.payment.authorized.amount, transaction.payment.authorized.currency)}`;
+  if (transaction.billing_observation) return `Observed ${formatAmount(transaction.billing_observation.amount, transaction.billing_observation.currency)}`;
   const direction = String(transaction.direction ?? "").toLowerCase();
   const sign = direction === "debit" || direction === "outbound" ? "-" : "+";
   return `${sign} ${formatAmount(transaction.amount, transaction.currency)}`;
@@ -45,12 +49,21 @@ const AccountTransactions = () => {
   const [statusFilter, setStatusFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [syncError, setSyncError] = useState("");
-  const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
+  const [selectedRow, setSelectedTransaction] = useState<Transaction | null>(null);
+  const [page, setPage] = useState(1);
+  const [sort, setSort] = useState("newest");
+  const detail = useQuery({ queryKey: ["money-transaction-detail", user?.id, token, selectedRow?.id],
+    enabled: !!user?.id && !!token && !!selectedRow,
+    queryFn: () => getTransactionActivityDetail({ userId: String(user!.id), token: token!, id: selectedRow!.id }),
+    refetchInterval: selectedRow?.record_kind === "dynamic" ? 15000 : false });
+  const selectedTransaction = detail.data ?? selectedRow;
 
   const transactionsQuery = useQuery({
-    queryKey: ["money-transactions", user?.id, token],
+    queryKey: ["money-transactions", user?.id, token, page, searchQuery, currencyFilter, statusFilter, sort],
     enabled: !!user?.id && !!token,
-    queryFn: async () => getTransactions({ userId: user?.id as string, token: token as string }),
+    queryFn: () => getTransactionActivity({ userId: String(user!.id), token: token!, page, search: searchQuery,
+      currency: currencyFilter === "all" ? undefined : currencyFilter, status: statusFilter === "all" ? undefined : statusFilter, sort }),
+    refetchInterval: 15000,
   });
 
   const providersQuery = useQuery({
@@ -63,7 +76,7 @@ const AccountTransactions = () => {
   });
 
   const providers = useMemo(() => providersQuery.data ?? [], [providersQuery.data]);
-  const transactions = transactionsQuery.data ?? [];
+  const transactions = transactionsQuery.data?.data ?? [];
 
   const providerById = useMemo(() => {
     const map = new Map<number, ProviderSummary>();
@@ -71,31 +84,10 @@ const AccountTransactions = () => {
     return map;
   }, [providers]);
 
-  const currencies = Array.from(new Set(transactions.map((transaction) => transaction.currency))).sort();
-  const statuses = Array.from(new Set(transactions.map((transaction) => transaction.status))).sort();
+  const currencies = transactionsQuery.data?.currencies ?? [...new Set(["USD", ...transactions.map((transaction) => transaction.currency)])].sort();
+  const statuses = transactionsQuery.data?.statuses ?? ["processing", "pending", "completed", "exception", "failed", "returned", "refunded", "cancelled"];
 
-  const filteredTransactions = transactions.filter((transaction) => {
-    const provider = providerById.get(transaction.provider_id);
-    const query = searchQuery.trim().toLowerCase();
-    const matchesCurrency = currencyFilter === "all" || transaction.currency === currencyFilter;
-    const matchesStatus = statusFilter === "all" || transaction.status === statusFilter;
-    const matchesSearch =
-      !query ||
-      [
-        transaction.external_transaction_id,
-        transaction.description,
-        transaction.reference_text,
-        transaction.transaction_type,
-        transaction.direction,
-        transaction.wallet_context?.virtual_account_reference,
-        transaction.wallet_context?.provider_payment_id,
-        getProviderDisplayName(provider),
-      ]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(query));
-
-    return matchesCurrency && matchesStatus && matchesSearch;
-  });
+  const filteredTransactions = transactions;
 
   const syncMutation = useMutation({
     mutationFn: async (providerCode: string) =>
@@ -146,6 +138,12 @@ const AccountTransactions = () => {
           </div>
         </div>
 
+        <label className="mb-4 flex items-center gap-2 text-sm">Sort
+          <select aria-label="Sort transactions" value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}>
+            <option value="newest">Newest first</option><option value="oldest">Oldest first</option>
+          </select>
+        </label>
+        {transactionsQuery.isError && <p role="alert">Unable to load transactions. Please refresh.</p>}
         {syncError ? (
           <div className="mb-6 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm font-medium text-red-700">
             {syncError}
@@ -153,7 +151,7 @@ const AccountTransactions = () => {
         ) : null}
 
         <div className="mb-8 flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-center">
-          <Select value={currencyFilter} onValueChange={setCurrencyFilter}>
+          <Select value={currencyFilter} onValueChange={(value) => { setCurrencyFilter(value); setPage(1); }}>
             <SelectTrigger className="h-11 w-full rounded-xl border-[#d7d7d2] bg-white px-4 text-[1rem] sm:w-[160px] dark:border-white/15 dark:bg-[#151b24] dark:text-white">
               <SelectValue>
                 {currencyFilter === "all" ? "All currencies" : <span translate="no">{currencyFilter}</span>}
@@ -169,7 +167,7 @@ const AccountTransactions = () => {
             </SelectContent>
           </Select>
 
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
+          <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPage(1); }}>
             <SelectTrigger className="h-11 w-full rounded-xl border-[#d7d7d2] bg-white px-4 text-[1rem] sm:w-[180px] dark:border-white/15 dark:bg-[#151b24] dark:text-white">
               <SelectValue>
                 {statusFilter === "all" ? "All statuses" : statusFilter}
@@ -190,7 +188,7 @@ const AccountTransactions = () => {
             <Input
               aria-label="Search transactions"
               value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
+              onChange={(event) => { setSearchQuery(event.target.value); setPage(1); }}
               className="h-11 rounded-full border-[#d7d7d2] bg-white pl-11 text-[1rem] dark:border-white/10 dark:bg-[#151b24] dark:text-white dark:placeholder:text-gray-500"
               placeholder="Search transaction ID, reference, or wallet status"
             />
@@ -327,6 +325,7 @@ const AccountTransactions = () => {
                 </Button>
               </div>
 
+              {detail.isError && <p role="alert">Unable to refresh transaction details.</p>}
               <div className="mt-6 grid gap-3 sm:grid-cols-2">
                 <TransactionDetail
                   label="Transaction ID"
@@ -335,10 +334,23 @@ const AccountTransactions = () => {
                 <TransactionDetail label="Type" value={selectedTransaction.transaction_type || "-"} />
                 <TransactionDetail label="Direction" value={selectedTransaction.direction || "-"} />
                 <TransactionDetail label="Status" value={selectedTransaction.status || "-"} />
-                <TransactionDetail label="Amount" value={transactionAmount(selectedTransaction)} />
+                <TransactionDetail label={selectedTransaction.payment ? "Posted debit" : selectedTransaction.billing_observation ? "Billing observation" : "Amount"}
+                  value={selectedTransaction.payment?.posted_debit === null ? "Not posted" : transactionAmount(selectedTransaction)} />
+                {selectedTransaction.payment && <>
+                  <TransactionDetail label="Authorized" value={formatAmount(selectedTransaction.payment.authorized.amount, selectedTransaction.payment.authorized.currency)} />
+                  <TransactionDetail label="Reserved" value={formatAmount(selectedTransaction.payment.reserved.amount, selectedTransaction.payment.reserved.currency)} />
+                  <TransactionDetail label="Destination payout" value={formatAmount(selectedTransaction.payment.destination.amount, selectedTransaction.payment.destination.currency)} />
+                  <TransactionDetail label="Refund credited" value={formatAmount(selectedTransaction.payment.refund.amount, selectedTransaction.payment.refund.currency)} />
+                  <TransactionDetail label="Provider reference" value={selectedTransaction.provider_reference ?? "Unavailable"} />
+                  <TransactionDetail label="Provider status" value={selectedTransaction.payment.provider_status ?? "Unavailable"} />
+                  <TransactionDetail label="Wallet accounting" value={selectedTransaction.payment.financial_state} />
+                  {selectedTransaction.payment.payout_rail === "SWIFT" && <p>Intermediary bank charges may reduce the amount credited to the recipient.</p>}
+                </>}
+                {selectedTransaction.destination_observation && <TransactionDetail label="Payout observation" value={formatAmount(selectedTransaction.destination_observation.amount, selectedTransaction.destination_observation.currency)} />}
+                {selectedTransaction.correlation_pending && <p>Provider activity is awaiting payment correlation.</p>}
                 <TransactionDetail
                   label="Fee"
-                  value={formatAmount(selectedTransaction.fee_amount || 0, selectedTransaction.currency)}
+                  value={selectedTransaction.fee_amount == null ? "Unavailable" : formatAmount(selectedTransaction.fee_amount, selectedTransaction.currency)}
                 />
                 <TransactionDetail
                   label="Reference"
@@ -434,16 +446,18 @@ const AccountTransactions = () => {
         <div className="mt-10 flex items-center justify-center gap-5 text-[#bdbdb6] dark:text-gray-400">
           <button
             type="button"
-            disabled
+            disabled={page <= 1 || transactionsQuery.isFetching}
+            onClick={() => setPage((value) => Math.max(1, value - 1))}
             aria-label="Previous page"
             className="flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-[#f0fdf4] hover:text-[#15803d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16a34a]/30 disabled:pointer-events-none disabled:opacity-40 dark:hover:bg-white/10 dark:hover:text-[#86efac]"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
-          <span className="text-[1rem] font-medium text-[#535353] dark:text-gray-300">1</span>
+          <span className="text-[1rem] font-medium text-[#535353] dark:text-gray-300">{page} / {transactionsQuery.data?.last_page ?? 1}</span>
           <button
             type="button"
-            disabled
+            disabled={page >= (transactionsQuery.data?.last_page ?? 1) || transactionsQuery.isFetching}
+            onClick={() => setPage((value) => value + 1)}
             aria-label="Next page"
             className="flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-[#f0fdf4] hover:text-[#15803d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16a34a]/30 disabled:pointer-events-none disabled:opacity-40 dark:hover:bg-white/10 dark:hover:text-[#86efac]"
           >
@@ -466,4 +480,7 @@ const TransactionDetail = ({ label, value }: { label: string; value: string }) =
   </div>
 );
 
-export default AccountTransactions;
+export default function AuthenticatedTransactions() {
+  const { user, token } = useAuth();
+  return <AccountTransactions key={`${user?.id ?? ""}:${token ?? ""}`} />;
+}

@@ -214,8 +214,27 @@ export interface NiumSgdLocalWorkflow {
 
 export type SgdLocalWorkflow = NiumSgdLocalWorkflow;
 
+export interface PaymentMoney { amount: string; currency: string }
+export interface PaymentFinancials {
+  intent_id: string; authorized: PaymentMoney; reserved: PaymentMoney; posted_debit: PaymentMoney | null;
+  destination: PaymentMoney; refund: PaymentMoney; provider_status: string | null;
+  financial_state: string; reservation_state: string; payout_rail: string;
+  provider_records: { id: number; movement_id: string; billing: PaymentMoney; destination: PaymentMoney;
+    provider_status: string; settlement_status: string | null }[];
+}
+export interface TransactionActivityPage {
+  data: Transaction[]; current_page: number; last_page: number; total: number; per_page: number;
+  currencies?: string[]; statuses?: string[];
+}
 export interface Transaction {
-  id: number;
+  id: number | string;
+  record_kind?: "dynamic" | "provider";
+  activity_key?: string;
+  payment?: PaymentFinancials;
+  provider_reference?: string | null;
+  billing_observation?: PaymentMoney | null;
+  destination_observation?: PaymentMoney | null;
+  correlation_pending?: boolean;
   user_id: number;
   provider_id: number;
   bank_account_id?: number | null;
@@ -224,7 +243,7 @@ export interface Transaction {
   transaction_type: string;
   direction: string;
   currency: string;
-  amount: string | number;
+  amount: string | number | null;
   fee_amount?: string | number | null;
   description?: string | null;
   reference_text?: string | null;
@@ -435,6 +454,14 @@ export const cancelTransfer = (params: AuthenticatedParams & { transferId: numbe
     method: "POST",
     token: params.token,
   });
+
+export const getTransactionActivity = (params: AuthenticatedParams & { page?: number; search?: string; currency?: string; status?: string; sort?: string }) => {
+  const query = new URLSearchParams({ page: String(params.page ?? 1) });
+  for (const key of ["search", "currency", "status", "sort"] as const) if (params[key]) query.set(key, params[key]!);
+  return requestApi<TransactionActivityPage>(`/user/users/${params.userId}/transaction-activity?${query}`, { token: params.token });
+};
+export const getTransactionActivityDetail = (params: AuthenticatedParams & { id: string | number }) =>
+  requestApi<Transaction>(`/user/users/${params.userId}/transaction-activity/${encodeURIComponent(String(params.id))}`, { token: params.token });
 
 export const getTransactions = async (params: AuthenticatedParams) =>
   normalizeList(

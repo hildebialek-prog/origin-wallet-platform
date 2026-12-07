@@ -262,14 +262,15 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     if (!sameIdentity || !saved?.id || !auth.token) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    const pollGeneration = generation.current;
     const poll = async () => {
       try {
         const result = await dynamicStatus(auth, saved.id!);
-        if (!active) return;
+        if (!active || generation.current !== pollGeneration || savedRef.current?.id !== saved.id) return;
         if (result?.id !== saved.id || !matchesTransfer(result, recoveryBeneficiaryId!, null)) throw new Error("Payment status binding changed or is incomplete. Contact support.");
         setTransfer(result); rememberActivity(result); setError(""); setRefusalCodes([]);
         if (!(result.execution_contract_version === 2 ? financialTerminal : historicalTerminal).has(result.status)) timer = setTimeout(poll, 10000);
-      } catch (failure) { if (active) { reportError(failure, true); timer = setTimeout(poll, 15000); } }
+      } catch (failure) { if (active && generation.current === pollGeneration && savedRef.current?.id === saved.id) { reportError(failure, true); timer = setTimeout(poll, 15000); } }
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
@@ -580,10 +581,25 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     finally { submitFlight.current = false; if (currentIdentity.current === startedIdentity) setBusy(false); }
   };
   const startAnother = () => {
-    if (!saved?.id || !transfer || !["paid", "cancelled", "refunded"].includes(transfer.status)) return;
+    if (!sameIdentity || currentIdentity.current !== identity || busy || recovering || submitFlight.current
+      || !saved?.id || !transfer || saved.id !== transfer.id || savedRef.current !== saved) return;
+    // A committed identity can leave the form while the backend keeps its reservation and risk fence.
+    // An uncertain request without an ID never enters this path.
     try {
+      const raw = sessionStorage.getItem(storageKey);
+      const disk = raw ? JSON.parse(raw) as Saved : null;
+      if (!disk || disk.id !== saved.id || (saved.request && disk.request?.client_reference !== saved.request.client_reference))
+        throw new Error("Payment recovery identity changed.");
+      const historyKey = `origin-dynamic-payment-history:${auth.userId}`;
+      const history: { id: string; reference: string }[] = JSON.parse(sessionStorage.getItem(historyKey) ?? "[]");
+      sessionStorage.setItem(historyKey, JSON.stringify([{ id: transfer.id, reference: transfer.client_reference },
+        ...history.filter((item) => item.id !== transfer.id)].slice(0, 100)));
       sessionStorage.removeItem(storageKey);
-      invalidate(); setSaved(null); setTransfer(null); setOptions(null); setCurrency(""); setAmount("");
+      if (sessionStorage.getItem(storageKey) !== null) throw new Error("Payment recovery storage is unavailable.");
+      rememberActivity(transfer); savedRef.current = null;
+      invalidate(); requestIdentity.current = null; setAcceptedScope("");
+      setSaved(null); setTransfer(null); setOptions(null); setCurrency(""); setAmount("");
+      setMode("SOURCE_AMOUNT"); setReady(true); setRecoveryError(""); setRecoveryPage(null);
       setInstruction({ purpose_code: "", source_of_funds: "", comment: "" });
       return true;
     } catch (failure) { setError(dynamicErrorMessage(failure, true)); }
