@@ -2134,7 +2134,7 @@ const AccountKyc = () => {
 
   // KYC/KYB is editable until a profile has been submitted.
   // When a reviewer requests additional information, allow the user to edit again.
-  const isKycReadOnly = false;
+  const isKycReadOnly = Boolean(profile) && !editingRequestedInfo;
   const lockedProfile = profile && isKycReadOnly ? profile : null;
   const lockedStatusOnly = isKycReadOnly && !lockedProfile;
 
