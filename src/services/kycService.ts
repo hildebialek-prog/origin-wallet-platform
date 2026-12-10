@@ -131,6 +131,17 @@ export interface KycSubmissionPayload {
   };
 }
 
+export interface KycRequirementTarget {
+  kind: "document" | "related_person" | "profile";
+  subject_type: string;
+  subject_id: number;
+  related_person_id: number | null;
+  document_type: string | null;
+  previous_document_id: number | null;
+  requested_fields: string[];
+  strict_fields: boolean;
+}
+
 export interface KycRequirement {
   id: number;
   key: string;
@@ -138,6 +149,14 @@ export interface KycRequirement {
   category: string;
   status: string;
   requirement_type: string;
+  applicability?: {
+    applicable: boolean;
+    blocking: boolean;
+    actionable: boolean;
+    retargetable: boolean;
+    reason: string;
+    target: KycRequirementTarget | null;
+  };
   subject_type?: string | null;
   subject_id?: number | null;
   review_note?: string | null;
@@ -146,6 +165,7 @@ export interface KycRequirement {
 }
 
 export interface KycProfile extends KycSubmissionPayload {
+  requirement_policy?: { has_blockers: boolean; can_approve: boolean; blockers: string[] };
   id: number;
   status: string;
   submitted_at?: string | null;

@@ -677,20 +677,82 @@ const metadataString = (metadata: Record<string, unknown> | null | undefined, ke
   return typeof value === "string" ? value : "";
 };
 
-const isDocumentRequirement = (requirement: KycRequirement) =>
-  requirement.requirement_type === "document" ||
-  requirement.subject_type === "document" ||
-  requirement.category.includes("document");
-
 const requirementDocumentType = (requirement: KycRequirement) => {
-  const explicitType = metadataString(requirement.metadata, "document_type");
-  if (explicitType) return explicitType;
+  const type = requirement.applicability?.target?.document_type;
+  if (!type) throw new Error("The reviewer must confirm this document target before upload.");
+  return type;
+};
 
-  return requirement.key
-    .replace(/^document_\d+_?/, "")
-    .replace(/^related_person_document_\d+_?/, "")
-    .replace(/[^a-zA-Z0-9_:-]/g, "")
-    || "document";
+export const submitRequirementCorrection = async ({
+  requirement, profile, file, note, token, userId, values = {},
+}: {
+  requirement: KycRequirement;
+  profile?: KycProfile;
+  file?: File | null;
+  note?: string;
+  token: string;
+  userId: string | number;
+  values?: Record<string, string>;
+}) => {
+  if (!userId || !token) throw new Error("Please sign in before resubmitting KYC/KYB information.");
+  const target = requirement.applicability?.target;
+  if (!requirement.applicability?.actionable || !target) throw new Error("The reviewer must confirm this correction target.");
+  if (target.related_person_id !== null && !profile?.related_persons?.some((person) => person.id === target.related_person_id)) {
+    throw new Error("The requested person could not be resolved.");
+  }
+  let document: KycDocumentPayload | undefined;
+  if (target.kind === "document") {
+    if (!file) throw new Error("Choose the requested document before submitting.");
+    const uploaded = await uploadKycDocument({
+      file, token, userId, type: requirementDocumentType(requirement),
+      metadata: { resubmission_requirement_id: requirement.id, resubmission_requirement_key: requirement.key,
+        document_type: requirementDocumentType(requirement) },
+    });
+    document = uploaded.document;
+  }
+  const information = target.kind === "document" ? {} : buildRequirementInformationPayload(requirement,
+    target.strict_fields
+      ? Object.fromEntries(target.requested_fields.map((path) => [path, values[path] ?? readRequirementField(profile, requirement, path)]))
+      : values,
+  );
+  return resubmitKycRequirement({
+    requirementId: requirement.id, token, userId,
+    payload: {
+      ...(document ? { document } : information),
+      note: note?.trim() || null,
+      metadata: { source: "origin_wallet_platform", requirement_key: requirement.key },
+    },
+  });
+};
+
+export const readRequirementField = (profile: KycProfile | undefined, requirement: KycRequirement, path: string): string => {
+  const target = requirement.applicability?.target;
+  const subject = target?.kind === "profile" ? profile
+    : profile?.related_persons?.find((person) => person.id === target?.related_person_id);
+  const value = path.startsWith("metadata.")
+    ? subject?.metadata?.[path.slice("metadata.".length)]
+    : (subject as unknown as Record<string, unknown> | undefined)?.[path];
+  return value == null ? "" : String(value);
+};
+
+export const buildRequirementInformationPayload = (requirement: KycRequirement, values: Record<string, string>) => {
+  const target = requirement.applicability?.target;
+  if (!requirement.applicability?.actionable || !target || target.kind === "document") {
+    throw new Error("This request needs a confirmed information target.");
+  }
+  const payload: Record<string, unknown> = {};
+  for (const [path, value] of Object.entries(values)) {
+    if (!target.requested_fields.includes(path)) throw new Error("A field is outside the requested scope.");
+    if (path.startsWith("metadata.")) {
+      payload.metadata = { ...(payload.metadata as Record<string, unknown> | undefined), [path.slice(9)]: value.trim() };
+    } else {
+      payload[path] = path === "ownership_percentage" && value !== "" ? Number(value) : value.trim();
+    }
+  }
+  if (!Object.keys(payload).length || (target.strict_fields && target.requested_fields.some((path) => !(path in values)))) {
+    throw new Error("Complete the requested fields before submitting.");
+  }
+  return { [target.kind]: payload };
 };
 
 const normalizeCountryCode = (value?: string | null) => {
@@ -824,6 +886,10 @@ const AccountKyc = () => {
   const [requirementNotes, setRequirementNotes] = useState<Record<number, string>>({});
   const [resubmittingRequirementId, setResubmittingRequirementId] = useState<number | null>(null);
   const [editingRequestedInfo, setEditingRequestedInfo] = useState(false);
+  const [requirementValues, setRequirementValues] = useState<Record<number, Record<string, string>>>({});
+  const updateRequirementField = (requirement: KycRequirement, path: string, value: string) =>
+    setRequirementValues((current) => ({ ...current, [requirement.id]: { ...current[requirement.id], [path]: value } }));
+  const submitInFlightRef = useRef(false);
   const draftHydratedRef = useRef(false);
   const draftStorageKey = useMemo(() => (user?.id ? kycDraftKey(user.id) : ""), [user?.id]);
   const stepLabels = applicantType === "business" ? businessStepLabels : individualStepLabels;
@@ -1183,7 +1249,7 @@ const AccountKyc = () => {
   ]);
 
   const openRequirements = useMemo(
-    () => profile?.requirements?.filter((requirement) => isOpenKycRequirementStatus(requirement.status)) ?? [],
+    () => profile?.requirements?.filter((requirement) => requirement.applicability?.applicable && isOpenKycRequirementStatus(requirement.status)) ?? [],
     [profile?.requirements],
   );
   const profileStatus = profile?.status ?? null;
@@ -1313,7 +1379,7 @@ const AccountKyc = () => {
             throw error;
           }
 
-          const fallbackMetadata = {
+          const fallbackMetadata: Record<string, unknown> = {
             ...metadata,
             evidence_type: "guided_liveness_image_fallback",
             fallback_reason: "video_upload_failed",
@@ -1978,53 +2044,6 @@ const AccountKyc = () => {
     };
   };
 
-  const buildProfileResubmissionPayload = () => {
-    const {
-      documents: _documents,
-      related_persons: _relatedPersons,
-      company_directors: _companyDirectors,
-      ...profilePayload
-    } = buildCurrentKycPayload();
-
-    return profilePayload;
-  };
-
-  const buildRelatedPersonResubmissionPayload = (requirement: KycRequirement) => {
-    if (requirement.subject_type !== "related_person") return undefined;
-
-    const relationshipType = metadataString(requirement.metadata, "relationship_type");
-    const isBeneficialOwner = relationshipType.includes("beneficial") || relationshipType.includes("ubo");
-    const form = isBeneficialOwner
-      ? beneficialOwnerForms.find((candidate) => candidate.subjectId === requirement.subject_id) ?? beneficialOwnerForms[0]
-      : representativeForm;
-    const ownership = Number(form.ownershipPercentage);
-
-    return {
-      relationship_type: relationshipType || (isBeneficialOwner ? "beneficial_owner" : "authorized_representative"),
-      legal_name: form.legalName.trim(),
-      first_name: form.firstName.trim(),
-      last_name: form.lastName.trim(),
-      date_of_birth: normalizeDateValue(form.dateOfBirth),
-      nationality_country_code: normalizeCountryCode(form.nationality),
-      residence_country_code: normalizeCountryCode(form.residence),
-      ownership_percentage: isBeneficialOwner && Number.isFinite(ownership) ? ownership : null,
-      address_line1: form.addressLine1.trim(),
-      city: form.city.trim(),
-      state: form.state.trim() || null,
-      postal_code: form.postalCode.trim() || null,
-      country_code: normalizeCountryCode(form.countryCode),
-      metadata: {
-        passport_name_fields_version: 1,
-        role: isBeneficialOwner
-          ? relationshipType || "beneficial_owner"
-          : form.role.trim() || relationshipType || "authorized_representative",
-        ...(!isBeneficialOwner
-          ? { phone: e164Phone(form.phoneCallingCode, form.phoneNumber) }
-          : {}),
-      },
-    };
-  };
-
   const submitMutation = useMutation({
     mutationFn: async (payload: KycSubmissionPayload) =>
       submitKycProfile({
@@ -2045,6 +2064,9 @@ const AccountKyc = () => {
     onError: (error) => {
       setFormError(error instanceof Error ? error.message : "Unable to submit KYC/KYB profile.");
     },
+    onSettled: () => {
+      submitInFlightRef.current = false;
+    },
   });
 
   const requirementResubmitMutation = useMutation({
@@ -2057,47 +2079,10 @@ const AccountKyc = () => {
       file?: File | null;
       note?: string;
     }) => {
-      if (!user?.id || !token) {
-        throw new Error("Please sign in before resubmitting KYC/KYB information.");
-      }
-
-      let document: KycDocumentPayload | undefined;
-
-      if (isDocumentRequirement(requirement)) {
-        if (!file) {
-          throw new Error("Choose a replacement document before submitting this requirement.");
-        }
-
-        const uploadResponse = await uploadKycDocument({
-          file,
-          metadata: {
-            resubmission_requirement_id: requirement.id,
-            resubmission_requirement_key: requirement.key,
-            document_type: requirementDocumentType(requirement),
-          },
-          subjectType: "applicant",
-          token,
-          type: requirementDocumentType(requirement),
-          userId: user.id,
-        });
-
-        document = uploadResponse.document;
-      }
-
-      return resubmitKycRequirement({
-        requirementId: requirement.id,
-        token,
-        userId: user.id,
-        payload: {
-          document,
-          metadata: {
-            source: "origin_wallet_platform",
-            requirement_key: requirement.key,
-          },
-          note: note?.trim() || null,
-          profile: isDocumentRequirement(requirement) ? undefined : buildProfileResubmissionPayload(),
-          related_person: buildRelatedPersonResubmissionPayload(requirement),
-        },
+      return submitRequirementCorrection({
+        requirement, profile: profile ?? undefined, file, note,
+        token: token ?? "", userId: user?.id ?? "",
+        values: requirementValues[requirement.id] ?? {},
       });
     },
     onSuccess: async (response, variables) => {
@@ -2105,6 +2090,7 @@ const AccountKyc = () => {
       setFormError("");
       setRequirementFiles((current) => ({ ...current, [variables.requirement.id]: null }));
       setRequirementNotes((current) => ({ ...current, [variables.requirement.id]: "" }));
+      setRequirementValues((current) => ({ ...current, [variables.requirement.id]: {} }));
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["kyc-profile", user?.id, token] }),
         refreshSession(),
@@ -2129,14 +2115,19 @@ const AccountKyc = () => {
   };
 
   const handleSubmit = () => {
+    if (submitInFlightRef.current) return;
+
     if (!validateCurrentStep()) {
       showFirstCurrentStepError();
       return;
     }
 
+    submitInFlightRef.current = true;
+
     try {
       submitMutation.mutate(buildCurrentKycPayload());
     } catch (error) {
+      submitInFlightRef.current = false;
       setFormError(error instanceof Error ? error.message : "Unable to build the KYC/KYB submission.");
     }
   };
@@ -2203,11 +2194,30 @@ const AccountKyc = () => {
                 }
                 onResubmit={handleRequirementResubmit}
                 profile={lockedProfile}
+                fieldValues={requirementValues}
+                onFieldChange={updateRequirementField}
                 requirementFiles={requirementFiles}
                 requirementNotes={requirementNotes}
                 resubmittingRequirementId={resubmittingRequirementId}
               />
             ) : null}
+
+            {!lockedProfile && profile && openRequirements.length > 0 && (
+              <RequirementActionList
+                canSubmitInfoUpdate
+                isPending={requirementResubmitMutation.isPending}
+                onFileChange={(requirement, file) => setRequirementFiles((current) => ({ ...current, [requirement.id]: file }))}
+                onNoteChange={(requirement, note) => setRequirementNotes((current) => ({ ...current, [requirement.id]: note }))}
+                onResubmit={handleRequirementResubmit}
+                requirements={openRequirements}
+                requirementFiles={requirementFiles}
+                requirementNotes={requirementNotes}
+                resubmittingRequirementId={resubmittingRequirementId}
+                profile={profile}
+                fieldValues={requirementValues}
+                onFieldChange={updateRequirementField}
+              />
+            )}
 
             {lockedProfile && correctionQuery.data ? (
               <>
@@ -2834,28 +2844,7 @@ const AccountKyc = () => {
               <CardTitle className="text-base dark:text-white">Open requirements</CardTitle>
             </CardHeader>
             <CardContent>
-              {openRequirements.length ? (
-                <RequirementActionList
-                  canSubmitInfoUpdate={!isKycReadOnly}
-                  isPending={requirementResubmitMutation.isPending}
-                  onEditRequestedInfo={startRequestedInfoEdit}
-                  onFileChange={(requirement, file) =>
-                    setRequirementFiles((current) => ({ ...current, [requirement.id]: file }))
-                  }
-                  onNoteChange={(requirement, note) =>
-                    setRequirementNotes((current) => ({ ...current, [requirement.id]: note }))
-                  }
-                  onResubmit={handleRequirementResubmit}
-                  requirements={openRequirements}
-                  requirementFiles={requirementFiles}
-                  requirementNotes={requirementNotes}
-                  resubmittingRequirementId={resubmittingRequirementId}
-                />
-              ) : (
-                <p className="text-sm text-gray-500 dark:text-gray-400">
-                  No open requirements yet. Submit your profile to start review.
-                </p>
-              )}
+              <RequirementSidebarSummary requirements={profile?.requirements ?? []} />
             </CardContent>
           </Card>
         </aside>
@@ -3092,112 +3081,83 @@ type RequirementActionListProps = {
   requirementFiles: Record<number, File | null>;
   requirementNotes: Record<number, string>;
   resubmittingRequirementId: number | null;
+  profile?: KycProfile;
+  fieldValues?: Record<number, Record<string, string>>;
+  onFieldChange?: (requirement: KycRequirement, path: string, value: string) => void;
 };
 
-const RequirementActionList = ({
-  canSubmitInfoUpdate,
-  isPending,
-  onEditRequestedInfo,
-  onFileChange,
-  onNoteChange,
-  onResubmit,
-  requirements,
-  requirementFiles,
-  requirementNotes,
-  resubmittingRequirementId,
+export const RequirementActionList = ({
+  isPending, onFileChange, onNoteChange, onResubmit, requirements,
+  requirementFiles, requirementNotes, resubmittingRequirementId,
+  profile, fieldValues = {}, onFieldChange,
 }: RequirementActionListProps) => (
-  <ul className="space-y-3 text-sm">
+  <ul className="space-y-3 text-sm" aria-label="Requested KYC corrections">
     {requirements.map((requirement) => {
-      const documentRequired = isDocumentRequirement(requirement);
-      const reason =
-        requirement.rejection_reason ||
-        requirement.review_note ||
-        metadataString(requirement.metadata, "reason") ||
-        metadataString(requirement.metadata, "review_note");
-      const submittingThisRequirement = isPending && resubmittingRequirementId === requirement.id;
-
+      const target = requirement.applicability?.target;
+      const person = profile?.related_persons?.find((candidate) => candidate.id === target?.related_person_id);
+      const personMissing = target?.related_person_id != null && !person;
+      const actionable = requirement.applicability?.actionable && !personMissing;
+      const reason = requirement.rejection_reason || requirement.review_note || metadataString(requirement.metadata, "reason");
+      const submitting = isPending && resubmittingRequirementId === requirement.id;
       return (
-        <li key={`${requirement.id}-${requirement.key}`} className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="font-medium">{requirement.label}</div>
-              <div className="text-xs capitalize">{String(requirement.status).replace(/_/g, " ")}</div>
+        <li key={requirement.id} className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900">
+          <div className="font-medium">{requirement.label}</div>
+          {person && <p className="text-xs">{person.legal_name} ({person.relationship_type}) · Person #{person.id}</p>}
+          {target?.document_type && <p className="text-xs">Document: {target.document_type}</p>}
+          <p className="text-xs">{formatStatusLabel(requirement.status)}</p>
+          {reason && <p className="mt-2 text-xs">{reason}</p>}
+          {!actionable ? (
+            <p className="mt-2 text-xs">{personMissing ? "The requested person could not be resolved. Please contact support." : requirement.applicability?.reason || "Please ask the reviewer to confirm this request."}</p>
+          ) : (
+            <div className="mt-3 space-y-3">
+              {target?.kind === "document" ? (
+                <Input aria-label={`Upload ${requirement.label}`} type="file" accept={target.document_type === "selfie_liveness" ? ".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.webm" : ".jpg,.jpeg,.png,.webp,.pdf"}
+                  onChange={(event) => onFileChange(requirement, event.target.files?.[0] ?? null)} />
+              ) : target?.requested_fields.map((path) => {
+                const label = path === "metadata.phone" ? "Mobile phone (E.164)"
+                  : path === "metadata.mobile_country_code" ? "Mobile country code" : path.replace(/_/g, " ");
+                return (
+                  <label key={path} className="block text-xs">
+                    {label}
+                    <Input aria-label={label} inputMode={path.includes("phone") || path.includes("country_code") ? "tel" : undefined}
+                      value={fieldValues[requirement.id]?.[path] ?? readRequirementField(profile, requirement, path)}
+                      onChange={(event) => onFieldChange?.(requirement, path, event.target.value)} />
+                  </label>
+                );
+              })}
+              <textarea aria-label={`Note for ${requirement.label}`} placeholder="Optional note for the reviewer"
+                className="w-full rounded-xl border p-2" value={requirementNotes[requirement.id] ?? ""}
+                onChange={(event) => onNoteChange(requirement, event.target.value)} />
+              <Button type="button" disabled={isPending || (target?.kind === "document" && !requirementFiles[requirement.id])}
+                onClick={() => onResubmit(requirement)}>
+                {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                {target?.kind === "document" ? "Submit replacement document" : "Submit this update"}
+              </Button>
             </div>
-            <span className="rounded-full bg-white px-2 py-1 text-[11px] font-semibold capitalize text-amber-800">
-              {documentRequired ? "Document" : "Information"}
-            </span>
-          </div>
-          {reason ? <div className="mt-2 text-xs leading-5">{reason}</div> : null}
-
-          <div className="mt-3 space-y-2">
-            {documentRequired ? (
-              <>
-                <Input
-                  type="file"
-                  accept=".jpg,.jpeg,.png,.webp,.pdf,.mp4,.mov,.webm,image/*,application/pdf,video/*"
-                  className="border-amber-200 bg-white text-slate-950 file:mr-3 file:rounded-full file:border-0 file:bg-amber-100 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-amber-900"
-                  onChange={(event) => onFileChange(requirement, event.target.files?.[0] ?? null)}
-                />
-                <textarea
-                  value={requirementNotes[requirement.id] ?? ""}
-                  onChange={(event) => onNoteChange(requirement, event.target.value)}
-                  placeholder="Optional note for the reviewer"
-                  className="min-h-20 w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-green-600"
-                />
-                <Button
-                  type="button"
-                  className="w-full rounded-full bg-green-600 text-white hover:bg-green-700"
-                  disabled={isPending || !requirementFiles[requirement.id]}
-                  onClick={() => onResubmit(requirement)}
-                >
-                  {submittingThisRequirement ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                  Submit replacement document
-                </Button>
-              </>
-            ) : canSubmitInfoUpdate ? (
-              <>
-                <div className="rounded-lg bg-white/70 p-2 text-xs leading-5">
-                  Update the requested fields in the form, then submit this item for review.
-                </div>
-                <textarea
-                  value={requirementNotes[requirement.id] ?? ""}
-                  onChange={(event) => onNoteChange(requirement, event.target.value)}
-                  placeholder="Optional note for the reviewer"
-                  className="min-h-20 w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-sm text-slate-950 outline-none focus:border-green-600"
-                />
-                <Button
-                  type="button"
-                  className="w-full rounded-full bg-green-600 text-white hover:bg-green-700"
-                  disabled={isPending}
-                  onClick={() => onResubmit(requirement)}
-                >
-                  {submittingThisRequirement ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-                  Submit this update
-                </Button>
-              </>
-            ) : (
-              <>
-                <div className="rounded-lg bg-white/70 p-2 text-xs leading-5">
-                  Open the requested information form, correct the data, then submit this item.
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full rounded-full border-amber-300 bg-white text-amber-900 hover:bg-amber-100"
-                  onClick={onEditRequestedInfo}
-                >
-                  Edit requested information
-                </Button>
-              </>
-            )}
-          </div>
+          )}
         </li>
       );
     })}
   </ul>
 );
 
-type LockedKycSummaryProps = Omit<RequirementActionListProps, "requirements"> & { profile: KycProfile };
+export const RequirementSidebarSummary = ({ requirements }: { requirements: KycRequirement[] }) => {
+  const open = requirements.filter((requirement) => isOpenKycRequirementStatus(requirement.status));
+  return (
+    <div className="space-y-2 text-sm">
+      {open.filter((requirement) => requirement.applicability?.applicable).map((requirement) => (
+        <p key={requirement.id}>{requirement.label} — {formatStatusLabel(requirement.status)}</p>
+      ))}
+      {open.some((requirement) => requirement.applicability?.applicable === false) && (
+        <p className="text-xs text-gray-500">Some default requirements do not apply to this profile.</p>
+      )}
+      {!open.some((requirement) => requirement.applicability?.applicable) && <p>No applicable corrections are waiting for submission.</p>}
+      {open.some((requirement) => !requirement.applicability) && <p>Refresh the profile to confirm requirement availability.</p>}
+    </div>
+  );
+};
+
+type LockedKycSummaryProps = Omit<RequirementActionListProps, "requirements" | "profile"> & { profile: KycProfile };
 
 const LockedKycSummary = ({
   canSubmitInfoUpdate,
@@ -3210,6 +3170,8 @@ const LockedKycSummary = ({
   requirementFiles,
   requirementNotes,
   resubmittingRequirementId,
+  fieldValues,
+  onFieldChange,
 }: LockedKycSummaryProps) => {
   const profileName =
     profile.applicant_type === "business"
@@ -3220,7 +3182,7 @@ const LockedKycSummary = ({
       ? profile.registered_country_code || profile.country_code
       : profile.residence_country_code || profile.nationality_country_code || profile.country_code;
   const openRequirements =
-    profile.requirements?.filter((requirement) => isOpenKycRequirementStatus(requirement.status)) ?? [];
+    profile.requirements?.filter((requirement) => requirement.applicability?.applicable && isOpenKycRequirementStatus(requirement.status)) ?? [];
   const isApproved = isVerifiedKycStatus(profile.status);
   const hasOpenRequirements = openRequirements.length > 0;
   const title = hasOpenRequirements
@@ -3278,6 +3240,9 @@ const LockedKycSummary = ({
             requirementFiles={requirementFiles}
             requirementNotes={requirementNotes}
             resubmittingRequirementId={resubmittingRequirementId}
+            profile={profile}
+            fieldValues={fieldValues}
+            onFieldChange={onFieldChange}
           />
         </div>
       ) : null}
