@@ -1,4 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type HTMLInputTypeAttribute } from "react";
+import {
+  type IdentityDocumentType,
+  type ProfileForm,
+  type PersonForm,
+  normalizeCountryCode,
+  normalizeDateValue,
+  toDateInputValue,
+  providerIdentityDocumentType,
+  normalizeDocumentType,
+  stringifyMetadata,
+  uniqueCorporateApplicant,
+  buildPersonDocuments,
+  readPersonDocuments,
+} from "./kycPersonDocuments";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type HTMLInputTypeAttribute } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check, CheckCircle2, ChevronsUpDown, Circle, ExternalLink, Loader2, ShieldCheck, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -49,8 +63,6 @@ import {
 } from "@/lib/status";
 
 type ApplicantType = "individual" | "business";
-type IdentityDocumentType = "national_id" | "passport" | "driver_license" | "identity_document";
-
 type BrowserFaceDetection = {
   boundingBox: DOMRectReadOnly | { height: number; width: number; x: number; y: number };
 };
@@ -160,34 +172,6 @@ const isIdentitySessionUsable = (session?: IdentityVerificationSession) => {
 const isExpiredIdentitySessionError = (error: unknown) =>
   error instanceof ApiRequestError && /identity verification session has expired/i.test(error.message);
 
-type ProfileForm = {
-  legalName: string;
-  firstName: string;
-  lastName: string;
-  dateOfBirth: string;
-  nationality: string;
-  residence: string;
-  occupation: string;
-  sourceOfFunds: string;
-  expectedMonthlyVolume: string;
-  countryCode: string;
-  addressLine1: string;
-  city: string;
-  state: string;
-  postalCode: string;
-  idDocumentType: IdentityDocumentType;
-  idNiumDocumentType: string;
-  idDocumentNumber: string;
-  idIssuingCountry: string;
-  idIssuedAt: string;
-  idExpiresAt: string;
-  idFrontUrl: string;
-  idBackUrl: string;
-  proofOfAddressUrl: string;
-  selfieLivenessUrl: string;
-  livenessSessionId: string;
-};
-
 type BusinessForm = {
   businessName: string;
   businessRegistration: string;
@@ -251,37 +235,6 @@ type BusinessForm = {
   agentIdentityUrl: string;
   historicalTradeMaterialsUrl: string;
   historicalTradeComment: string;
-};
-
-type PersonForm = {
-  clientId: string;
-  subjectId: number | null;
-  legalName: string;
-  firstName: string;
-  lastName: string;
-  dateOfBirth: string;
-  nationality: string;
-  residence: string;
-  ownershipPercentage: string;
-  role: string;
-  phoneCallingCode: string;
-  phoneNumber: string;
-  addressLine1: string;
-  city: string;
-  state: string;
-  postalCode: string;
-  countryCode: string;
-  idDocumentType: IdentityDocumentType;
-  idNiumDocumentType: string;
-  idDocumentNumber: string;
-  idIssuingCountry: string;
-  idIssuedAt: string;
-  idExpiresAt: string;
-  idFrontUrl: string;
-  idBackUrl: string;
-  proofOfAddressUrl: string;
-  selfieLivenessUrl: string;
-  livenessSessionId: string;
 };
 
 type DocumentFieldKey =
@@ -428,8 +381,6 @@ const mainProductOptions = [
   "Ship material supply",
   "Others",
 ].map((value) => ({ label: value, value }));
-
-const providerIdentityDocumentType = (type: IdentityDocumentType) => type === "passport" ? "passport" : "national_id";
 
 const defaultProfileForm = (name = ""): ProfileForm => ({
   legalName: name,
@@ -755,26 +706,7 @@ export const buildRequirementInformationPayload = (requirement: KycRequirement, 
   return { [target.kind]: payload };
 };
 
-const normalizeCountryCode = (value?: string | null) => {
-  const normalized = String(value ?? "").trim().toUpperCase();
-
-  return /^[A-Z]{2}$/.test(normalized) ? normalized : "";
-};
-
 const isCountryCode = (value?: string | null) => normalizeCountryCode(value) !== "";
-
-const normalizeDateValue = (value?: string | null) => {
-  const normalized = String(value ?? "").trim();
-
-  return /^\d{4}-\d{2}-\d{2}$/.test(normalized) ? normalized : "";
-};
-
-const toDateInputValue = (value?: string | null) => {
-  const normalized = String(value ?? "").trim();
-  const match = normalized.match(/^(\d{4}-\d{2}-\d{2})/);
-
-  return match?.[1] ?? "";
-};
 
 const isDateValue = (value?: string | null) => normalizeDateValue(value) !== "";
 const isRecentDocumentDate = (value?: string | null) => {
@@ -935,6 +867,7 @@ const AccountKyc = () => {
 
   const profile = kycQuery.data?.kyc_profile ?? null;
   const biometricKyc = kycQuery.data?.biometric_kyc ?? null;
+  const corporateApplicant = uniqueCorporateApplicant(beneficialOwnerForms);
 
   const applyDraft = useCallback((draft: KycDraft) => {
     setStep(Number.isFinite(draft.step) ? Math.min(Math.max(draft.step, 1), 4) : 1);
@@ -1533,11 +1466,13 @@ const AccountKyc = () => {
       issuingCountryCode,
       metadata: {
         capture_type: captureType,
-        document_type: form.idDocumentType,
-        nium_document_type: form.idNiumDocumentType,
+        document_type: isFront || isBack || applicantType !== "business" ? form.idDocumentType : "proof_of_address",
+        nium_document_type: isFront || isBack || applicantType !== "business" ? form.idNiumDocumentType : "proof_of_address",
         subject: subjectType,
       },
-      onUploaded: (document) => update(field, document.file_url),
+      onUploaded: (document) => {
+        update(field, document.file_url);
+      },
       side: isFront ? "front" : isBack ? "back" : null,
       subjectType,
       type: documentType,
@@ -1765,6 +1700,7 @@ const AccountKyc = () => {
           businessForm.filingNiumDocumentType,
           businessForm.businessAddressProofNiumDocumentType,
         ]) &&
+        (Boolean(profile) || Boolean(corporateApplicant?.proofOfAddressUrl.trim())) &&
         validIdentityDocuments(representativeForm, true) &&
         companyDirectorForms.every(validInternalCompanyDirectorDocuments) &&
         beneficialOwnerForms.every((form) => validIdentityDocuments(form, true)) &&
@@ -1812,6 +1748,8 @@ const AccountKyc = () => {
 
     if (applicantType === "business" && step === 3) {
       const checks: Array<[boolean, string, string]> = [
+        [Boolean(profile) || corporateApplicant !== null, "applicant-address", "The Applicant cannot be identified unambiguously. Contact support before submitting this application."],
+        [Boolean(profile) || Boolean(corporateApplicant?.proofOfAddressUrl.trim()), "applicant-address", "Upload residential Proof of Address for the selected Applicant."],
         [businessForm.registrationDocumentUrl.trim() !== "", "business-registration-document", "Upload the business registration document."],
         [businessForm.certificateOfIncorporationUrl.trim() !== "", "certificate-of-incorporation-document", "Upload the Certificate of Incorporation."],
         [isRecentDocumentDate(businessForm.registrationDocumentIssuedAt), "business-registration-issued-at", "Enter a valid recent business registration issue date."],
@@ -2674,6 +2612,18 @@ const AccountKyc = () => {
                     </div>
                     <PersonDocumentFields
                       title="Director / Authorized representative documents"
+                      applicantAddress={<div data-kyc-field="applicant-address" className="mt-4">
+                        {corporateApplicant ? <>
+                          <p className="mb-2 text-sm text-gray-500">Applicant: {corporateApplicant.legalName}. This residential evidence belongs to this Applicant, including when they are also a UBO.</p>
+                          <FieldWithUpload label="Applicant Proof of Address" value={corporateApplicant.proofOfAddressUrl}
+                            onChange={(value) => updateBeneficialOwner(corporateApplicant.clientId, "proofOfAddressUrl", value)}
+                            uploadLabel="Upload Applicant Proof of Address" required={!profile}
+                            uploading={uploadingDocument === captureKey(`beneficial_owner:${corporateApplicant.clientId}`, "proof_of_address")}
+                            onFile={(file) => uploadPersonDocument("beneficial_owner", `beneficial_owner:${corporateApplicant.clientId}`, corporateApplicant,
+                              (field, value) => updateBeneficialOwner(corporateApplicant.clientId, field, value), "proof_of_address", "proofOfAddressUrl", file)}
+                            helperText="Residential evidence for the Applicant. Business Address Proof remains a separate company document." />
+                        </> : <p className="text-sm text-amber-800">Applicant selection is ambiguous. Admin must confirm the Applicant before residential evidence can be associated safely.</p>}
+                      </div>}
                       form={representativeForm}
                       onChange={updateRepresentative}
                       uploadSubject="authorized_representative"
@@ -2780,6 +2730,7 @@ const AccountKyc = () => {
                             value={`${directorForm.legalName.trim()}${directorForm.role ? ` — ${directorForm.role.replace(/_/g, " ")}` : ""}`}
                           />
                         ))}
+                      <SummaryRow label="Applicant Proof of Address" value={corporateApplicant?.proofOfAddressUrl ? `${corporateApplicant.legalName} — uploaded` : "Not uploaded"} />
                       <SummaryRow label="Beneficial owners" value={beneficialOwnerForms.map((form) => `${form.legalName || "-"} (${form.ownershipPercentage || "-"}%)`).join(", ")} />
                       <SummaryRow label="Expected monthly volume" value={businessForm.expectedMonthlyVolume || "-"} />
                       <SummaryRow label="Average transaction value" value={businessForm.averageTransactionValue || "-"} />
@@ -3425,94 +3376,6 @@ const buildInternalCompanyDirectorDocuments = (
   return documents;
 };
 
-const buildPersonDocuments = (
-  form: ProfileForm | PersonForm,
-  subject: IdentityVerificationSubject,
-  evidence: (captureType: string) => Partial<KycDocumentPayload>,
-  corporate = false,
-): KycDocumentPayload[] => {
-  const issuingCountry = normalizeCountryCode(form.idIssuingCountry) || normalizeCountryCode("nationality" in form ? form.nationality : "");
-  const documentType = form.idDocumentType || "identity_document";
-  const baseMetadata = {
-    subject,
-    document_type: documentType,
-    nium_document_type: form.idNiumDocumentType,
-  };
-
-  const documents: KycDocumentPayload[] = [{
-      type: `${documentType}_front`,
-      file_url: form.idFrontUrl.trim(),
-      side: "front",
-      document_number: form.idDocumentNumber.trim(),
-      issuing_country_code: issuingCountry || null,
-      issued_at: normalizeDateValue(form.idIssuedAt) || null,
-      expires_at: normalizeDateValue(form.idExpiresAt) || null,
-      metadata: baseMetadata,
-      ...evidence("identity_front"),
-    }];
-
-  if (!corporate) {
-    documents.push({
-      type: "proof_of_address",
-      file_url: form.proofOfAddressUrl.trim(),
-      issuing_country_code: "countryCode" in form ? normalizeCountryCode(form.countryCode) || null : null,
-      metadata: { subject },
-      ...evidence("proof_of_address"),
-    });
-  }
-
-  if (!corporate || documentType !== "passport") {
-    documents.splice(1, 0, {
-      type: `${documentType}_back`,
-      file_url: form.idBackUrl.trim(),
-      side: "back",
-      document_number: form.idDocumentNumber.trim(),
-      issuing_country_code: issuingCountry || null,
-      issued_at: normalizeDateValue(form.idIssuedAt) || null,
-      expires_at: normalizeDateValue(form.idExpiresAt) || null,
-      metadata: baseMetadata,
-      ...evidence("identity_back"),
-    });
-  }
-
-  if (form.selfieLivenessUrl.trim()) {
-    documents.push({
-      type: "selfie_liveness",
-      file_url: form.selfieLivenessUrl.trim(),
-      metadata: {
-        subject,
-        liveness_session_id: form.livenessSessionId.trim() || null,
-        captured_at: new Date().toISOString(),
-      },
-      ...evidence("selfie_liveness"),
-    });
-  }
-
-  return documents;
-};
-
-const readPersonDocuments = (documents: KycDocumentPayload[]) => {
-  const front = documents.find((document) => document.type.toLowerCase().endsWith("_front"));
-  const back = documents.find((document) => document.type.toLowerCase().endsWith("_back"));
-  const proofOfAddress = documents.find((document) => document.type.toLowerCase() === "proof_of_address");
-  const selfie = documents.find((document) => document.type.toLowerCase() === "selfie_liveness");
-  const documentType = normalizeDocumentType(front?.type?.replace(/_front$/i, ""));
-
-  return {
-    idDocumentType: documentType,
-    idNiumDocumentType: stringifyMetadata(front?.metadata?.nium_document_type ?? back?.metadata?.nium_document_type) || providerIdentityDocumentType(documentType),
-    idDocumentNumber: front?.document_number ?? back?.document_number ?? "",
-    idIssuingCountry: normalizeCountryCode(front?.issuing_country_code ?? back?.issuing_country_code),
-    idIssuedAt: toDateInputValue(front?.issued_at ?? back?.issued_at),
-    idExpiresAt: toDateInputValue(front?.expires_at ?? back?.expires_at),
-    idFrontUrl: front?.file_url ?? "",
-    idBackUrl: back?.file_url ?? "",
-    proofOfAddressUrl: proofOfAddress?.file_url ?? "",
-    selfieLivenessUrl: selfie?.file_url ?? "",
-    livenessSessionId: stringifyMetadata(selfie?.metadata?.liveness_session_id),
-  };
-};
-
 const hydratePersonDocumentMap = (
   target: UploadedDocumentMap,
   subjectType: string,
@@ -3537,15 +3400,8 @@ const personDocumentCaptureType = (document: KycDocumentPayload) => {
   return null;
 };
 
-const normalizeDocumentType = (type?: string): IdentityDocumentType => {
-  if (type === "passport" || type === "driver_license" || type === "identity_document") return type;
-  return "national_id";
-};
-
 const findDocumentUrl = (documents: KycDocumentPayload[], types: string[]) =>
   documents.find((document) => types.includes(document.type.toLowerCase()))?.file_url ?? "";
-
-const stringifyMetadata = (value: unknown) => (value === undefined || value === null ? "" : String(value));
 
 const asMetadataRecord = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -4038,7 +3894,8 @@ export const AddressFields = ({
   );
 };
 
-const PersonDocumentFields = ({
+export const PersonDocumentFields = ({
+  applicantAddress,
   corporate,
   countryOptions,
   form,
@@ -4048,6 +3905,7 @@ const PersonDocumentFields = ({
   uploadSubject,
   uploadingCapture,
 }: {
+  applicantAddress?: ReactNode;
   corporate: boolean;
   countryOptions: { label: string; value: string }[];
   form: Pick<PersonForm, DocumentFieldKey>;
@@ -4121,6 +3979,7 @@ const PersonDocumentFields = ({
         />
       ) : null}
     </div>
+    {applicantAddress}
     {!corporate ? <div className="mt-4">
       <FieldWithUpload
         label="Proof of address"

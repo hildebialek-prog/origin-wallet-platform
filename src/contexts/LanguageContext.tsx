@@ -55,9 +55,9 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return <LanguageContext.Provider value={{ currentLanguage, setLanguage, isTranslating: false }}>
-    <div role="status" aria-label="Translation availability" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-sm text-amber-950">
+    {currentLanguage !== "en" && <div role="status" aria-label="Translation availability" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-sm text-amber-950">
       {TRANSLATION_NOTICE}
-    </div>
+    </div>}
     {children}
   </LanguageContext.Provider>;
 }
