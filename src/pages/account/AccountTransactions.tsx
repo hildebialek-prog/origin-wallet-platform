@@ -1,10 +1,12 @@
 import { CurrencyDisplay } from "@/components/shared/CurrencyDisplay";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownLeft, ArrowUpRight, Minus, ChevronLeft, ChevronRight, Download, Loader2, RefreshCcw, Search } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { ProviderLogo } from "@/components/account/ProviderLogo";
+import TransactionDetails from "@/components/account/TransactionDetails";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -50,6 +52,7 @@ const AccountTransactions = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [syncError, setSyncError] = useState("");
   const [selectedRow, setSelectedTransaction] = useState<Transaction | null>(null);
+  const detailTrigger = useRef<HTMLElement | null>(null);
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState("newest");
   const detail = useQuery({ queryKey: ["money-transaction-detail", user?.id, token, selectedRow?.id],
@@ -264,7 +267,7 @@ const AccountTransactions = () => {
                       <button
                         type="button"
                         aria-label={`View transaction ${transaction.external_transaction_id || transaction.id}`}
-                        onClick={() => setSelectedTransaction(transaction)}
+                        onClick={(event) => { detailTrigger.current = event.currentTarget; setSelectedTransaction(transaction); }}
                         className="flex h-9 w-9 items-center justify-center rounded-full text-[#62708a] transition-colors hover:bg-[#f0fdf4] hover:text-[#15803d] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#16a34a]/30 dark:text-gray-400 dark:hover:bg-white/10 dark:hover:text-[#86efac]"
                       >
                         <ChevronRight className="h-4 w-4" />
@@ -290,158 +293,17 @@ const AccountTransactions = () => {
           </div>
         </Card>
 
-        {selectedTransaction ? (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-[2px]"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Transaction details"
-            onMouseDown={(event) => {
-              if (event.currentTarget === event.target) {
-                setSelectedTransaction(null);
-              }
-            }}
-          >
-            <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl dark:bg-[#151b24] sm:p-8">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h2 className="text-2xl font-bold text-[#0f2442] dark:text-white">
-                    Transaction details
-                  </h2>
-                  <p className="mt-1 text-sm text-[#62708a] dark:text-gray-400">
-                    {selectedTransaction.external_transaction_id ||
-                      selectedTransaction.reference_text ||
-                      `Transaction #${selectedTransaction.id}`}
-                  </p>
-                </div>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="rounded-full"
-                  onClick={() => setSelectedTransaction(null)}
-                >
-                  Close
-                </Button>
-              </div>
-
-              {detail.isError && <p role="alert">Unable to refresh transaction details.</p>}
-              <div className="mt-6 grid gap-3 sm:grid-cols-2">
-                <TransactionDetail
-                  label="Transaction ID"
-                  value={selectedTransaction.external_transaction_id || `#${selectedTransaction.id}`}
-                />
-                <TransactionDetail label="Type" value={selectedTransaction.transaction_type || "-"} />
-                <TransactionDetail label="Direction" value={selectedTransaction.direction || "-"} />
-                <TransactionDetail label="Status" value={selectedTransaction.status || "-"} />
-                <TransactionDetail label={selectedTransaction.payment ? "Posted debit" : selectedTransaction.billing_observation ? "Billing observation" : "Amount"}
-                  value={selectedTransaction.payment?.posted_debit === null ? "Not posted" : transactionAmount(selectedTransaction)} />
-                {selectedTransaction.payment && <>
-                  <TransactionDetail label="Authorized" value={formatAmount(selectedTransaction.payment.authorized.amount, selectedTransaction.payment.authorized.currency)} />
-                  <TransactionDetail label="Reserved" value={formatAmount(selectedTransaction.payment.reserved.amount, selectedTransaction.payment.reserved.currency)} />
-                  <TransactionDetail label="Destination payout" value={formatAmount(selectedTransaction.payment.destination.amount, selectedTransaction.payment.destination.currency)} />
-                  <TransactionDetail label="Refund credited" value={formatAmount(selectedTransaction.payment.refund.amount, selectedTransaction.payment.refund.currency)} />
-                  <TransactionDetail label="Provider reference" value={selectedTransaction.provider_reference ?? "Unavailable"} />
-                  <TransactionDetail label="Provider status" value={selectedTransaction.payment.provider_status ?? "Unavailable"} />
-                  <TransactionDetail label="Wallet accounting" value={selectedTransaction.payment.financial_state} />
-                  {selectedTransaction.payment.payout_rail === "SWIFT" && <p>Intermediary bank charges may reduce the amount credited to the recipient.</p>}
-                </>}
-                {selectedTransaction.destination_observation && <TransactionDetail label="Payout observation" value={formatAmount(selectedTransaction.destination_observation.amount, selectedTransaction.destination_observation.currency)} />}
-                {selectedTransaction.correlation_pending && <p>Provider activity is awaiting payment correlation.</p>}
-                <TransactionDetail
-                  label="Fee"
-                  value={selectedTransaction.fee_amount == null ? "Unavailable" : formatAmount(selectedTransaction.fee_amount, selectedTransaction.currency)}
-                />
-                <TransactionDetail
-                  label="Reference"
-                  value={selectedTransaction.reference_text || "-"}
-                />
-                <TransactionDetail
-                  label="Booked"
-                  value={formatDateTime(selectedTransaction.booked_at || selectedTransaction.created_at)}
-                />
-              </div>
-
-              <div className="mt-7 rounded-2xl border border-[#d7d7d2] p-5 dark:border-white/10">
-                <h3 className="font-semibold text-[#0f2442] dark:text-white">
-                  Virtual account
-                </h3>
-
-                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  <TransactionDetail
-                    label="VA number"
-                    value={
-                      selectedTransaction.wallet_context?.virtual_account_reference ||
-                      selectedTransaction.wallet_context?.provider_payment_id ||
-                      "-"
-                    }
-                  />
-                  <TransactionDetail
-                    label="Currency"
-                    value={
-                      selectedTransaction.wallet_context?.virtual_account_currency ||
-                      selectedTransaction.currency
-                    }
-                  />
-                  <TransactionDetail
-                    label="Account type"
-                    value={selectedTransaction.wallet_context?.account_type || "-"}
-                  />
-                  <TransactionDetail
-                    label="Category"
-                    value={selectedTransaction.wallet_context?.account_category || "-"}
-                  />
-                  <TransactionDetail
-                    label="VA status"
-                    value={selectedTransaction.wallet_context?.virtual_account_status || "-"}
-                  />
-                </div>
-              </div>
-
-              <div className="mt-4 rounded-2xl border border-[#d7d7d2] p-5 dark:border-white/10">
-                <h3 className="font-semibold text-[#0f2442] dark:text-white">
-                  Wallet balance after transaction
-                </h3>
-
-                {selectedTransaction.wallet_context?.balance_after_transaction ? (
-                  <>
-                    <div className="mt-4 grid gap-3 sm:grid-cols-3">
-                      <TransactionDetail
-                        label="Available"
-                        value={formatAmount(
-                          selectedTransaction.wallet_context.balance_after_transaction.available_balance,
-                          selectedTransaction.wallet_context.balance_after_transaction.currency
-                        )}
-                      />
-                      <TransactionDetail
-                        label="Reserved"
-                        value={formatAmount(
-                          selectedTransaction.wallet_context.balance_after_transaction.reserved_balance,
-                          selectedTransaction.wallet_context.balance_after_transaction.currency
-                        )}
-                      />
-                      <TransactionDetail
-                        label="Ledger"
-                        value={formatAmount(
-                          selectedTransaction.wallet_context.balance_after_transaction.ledger_balance,
-                          selectedTransaction.wallet_context.balance_after_transaction.currency
-                        )}
-                      />
-                    </div>
-
-                    <p className="mt-3 text-xs text-[#62708a] dark:text-gray-400">
-                      Balance recorded immediately after this transaction event.
-                    </p>
-                  </>
-                ) : (
-                  <p className="mt-4 text-sm text-[#62708a] dark:text-gray-400">
-                    Historical balance is unavailable for this transaction.
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : null}
+        <Dialog open={selectedRow !== null} onOpenChange={(open) => { if (!open) setSelectedTransaction(null); }}>
+          <DialogContent className="wallet-ui max-h-[90dvh] w-[calc(100vw-2rem)] max-w-4xl overflow-y-auto rounded-3xl p-5 sm:p-8"
+            onCloseAutoFocus={(event) => { event.preventDefault(); detailTrigger.current?.focus(); }}>
+            <DialogHeader className="sr-only"><DialogTitle>Transaction details</DialogTitle>
+              <DialogDescription>Payment information and retained wallet activity. Missing historical information is shown as unavailable.</DialogDescription></DialogHeader>
+            {detail.isLoading && <p role="status" className="text-sm text-muted-foreground">Loading historical transaction details…</p>}
+            {detail.isError && <p role="alert" className="text-sm text-destructive">Unable to refresh transaction details. Any previously loaded information may be out of date.</p>}
+            {!detail.data && <p className="text-sm text-muted-foreground">Showing the selected activity summary while detail is unavailable.</p>}
+            {selectedTransaction && <TransactionDetails transaction={selectedTransaction} detailLoaded={!!detail.data} />}
+          </DialogContent>
+        </Dialog>
 
         <div className="mt-10 flex items-center justify-center gap-5 text-[#bdbdb6] dark:text-gray-400">
           <button
@@ -468,17 +330,6 @@ const AccountTransactions = () => {
     </div>
   );
 };
-
-const TransactionDetail = ({ label, value }: { label: string; value: string }) => (
-  <div className="rounded-xl bg-[#f8f8f6] px-4 py-3 dark:bg-white/5">
-    <p className="text-xs font-medium uppercase tracking-wide text-[#62708a] dark:text-gray-400">
-      {label}
-    </p>
-    <p className="mt-1 break-words font-medium text-[#0f2442] dark:text-white">
-      {value || "-"}
-    </p>
-  </div>
-);
 
 export default function AuthenticatedTransactions() {
   const { user, token } = useAuth();

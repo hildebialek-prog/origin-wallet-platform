@@ -214,6 +214,7 @@ export interface NiumSgdLocalWorkflow {
 
 export type SgdLocalWorkflow = NiumSgdLocalWorkflow;
 
+export type { PaymentDetails } from "@/lib/paymentDetails";
 export interface PaymentMoney { amount: string; currency: string }
 export interface PaymentFinancials {
   intent_id: string; authorized: PaymentMoney; reserved: PaymentMoney; posted_debit: PaymentMoney | null;
@@ -227,6 +228,7 @@ export interface TransactionActivityPage {
   currencies?: string[]; statuses?: string[];
 }
 export interface Transaction {
+  payment_details?: import("@/lib/paymentDetails").PaymentDetails | null;
   id: number | string;
   record_kind?: "dynamic" | "provider";
   activity_key?: string;
