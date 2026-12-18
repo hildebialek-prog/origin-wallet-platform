@@ -258,9 +258,13 @@ const AccountTransactions = () => {
                             {transaction.currency} Wallet
                           </p>
                         ) : null}
-                        {transaction.fee_amount ? (
+                        {transaction.nium_fee_observation && !transaction.nium_fee_observation.conflict ? (
                           <p className="mt-1 break-words text-xs font-normal text-[#62708a] dark:text-gray-400">
-                            Fee {formatAmount(transaction.fee_amount, transaction.currency)}
+                            Nium fee {formatAmount(transaction.nium_fee_observation.amount, transaction.nium_fee_observation.currency)}
+                          </p>
+                        ) : transaction.fee_amount != null ? (
+                          <p className="mt-1 break-words text-xs font-normal text-[#62708a] dark:text-gray-400">
+                            Fee {formatAmount(transaction.fee_amount, transaction.fee_currency ?? transaction.currency)}
                           </p>
                         ) : null}
                       </div>

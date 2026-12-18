@@ -1180,6 +1180,10 @@ export const ReviewStep = ({
         <ReviewItem label="Infrastructure" value={provider ? getProviderDisplayName(provider) : PRIMARY_PROVIDER_NAME} />
         <ReviewItem label="Bank" value={beneficiary?.bank_name || beneficiary?.swift_bic || "-"} />
         <ReviewItem label="Account / IBAN" value={maskAccount(beneficiary?.account_number || beneficiary?.iban)} />
+        {beneficiary?.bank_country_code && beneficiary.bank_country_code !== beneficiary.country_code ? <>
+          <ReviewItem label="Company country" value={beneficiary.country_code} />
+          <ReviewItem label="Bank destination" value={beneficiary.bank_country_code} />
+        </> : null}
       </div>
     </div>
 

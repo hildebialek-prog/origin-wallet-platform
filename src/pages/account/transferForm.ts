@@ -150,12 +150,24 @@ export const hasSgdLocalPreparation = (beneficiary: Beneficiary) => {
     admission.destination_currency === "SGD" && admission.payout_method === "LOCAL";
 };
 
-export const isNiumBeneficiaryAvailable = (beneficiary: Beneficiary) =>
-  beneficiaryDestinationCountryCode(beneficiary).toUpperCase() === beneficiary.country_code.toUpperCase() &&
-  normalizeStatus(beneficiary.status) === "active" &&
-  ((beneficiary.country_code === NIUM_HK_USD_SWIFT_CONFIG.destinationCountry &&
-  beneficiary.currency === NIUM_HK_USD_SWIFT_CONFIG.destinationCurrency &&
-  beneficiaryPayoutMethod(beneficiary) === NIUM_HK_USD_SWIFT_CONFIG.payoutMethod) || hasSgdLocalAdmission(beneficiary));
+export const hasStandardUsdSwiftAdmission = (b: Beneficiary) => {
+  const a = b.standard_usd_swift_admission;
+  return b.country_code === "HK" && b.bank_country_code === "BH" && b.currency === "USD" &&
+    b.payout_method === "SWIFT" && ["business", "company", "corporate"].includes(b.beneficiary_type) &&
+    b.is_registered === true && a?.allowed === true && a.reason === null &&
+    a.beneficiary_id === b.id && a.provider_id === b.provider_id && a.company_country === "HK" &&
+    a.destination_country === "BH" && a.source_currency === "USD" && a.destination_currency === "USD" &&
+    a.payout_method === "SWIFT" && !!a.expires_at && Date.parse(a.expires_at) > Date.now();
+};
+
+export const isNiumBeneficiaryAvailable = (beneficiary: Beneficiary) => {
+  if (normalizeStatus(beneficiary.status) !== "active") return false;
+  if (hasStandardUsdSwiftAdmission(beneficiary)) return true;
+  if (beneficiaryDestinationCountryCode(beneficiary).toUpperCase() !== beneficiary.country_code.toUpperCase()) return false;
+  return (beneficiary.country_code === NIUM_HK_USD_SWIFT_CONFIG.destinationCountry &&
+    beneficiary.currency === NIUM_HK_USD_SWIFT_CONFIG.destinationCurrency &&
+    beneficiaryPayoutMethod(beneficiary) === NIUM_HK_USD_SWIFT_CONFIG.payoutMethod) || hasSgdLocalAdmission(beneficiary);
+};
 
 export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation = false }: {
   provider: ProviderSummary;
@@ -168,7 +180,7 @@ export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourc
   allowSgdPreparation?: boolean;
 }) => {
   if (!isNiumProvider(provider.code)) return "";
-  if (beneficiaryDestinationCountryCode(beneficiary).toUpperCase() !== beneficiary.country_code.toUpperCase()) {
+  if (beneficiaryDestinationCountryCode(beneficiary).toUpperCase() !== beneficiary.country_code.toUpperCase() && !hasStandardUsdSwiftAdmission(beneficiary)) {
     return "This receiving account requires separately verified cross-border payout authorization.";
   }
   const config = NIUM_HK_USD_SWIFT_CONFIG;
@@ -184,7 +196,7 @@ export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourc
     return "This Nium beneficiary corridor is not currently available. Select an active HK beneficiary receiving USD.";
   }
   if (beneficiaryPayoutMethod(beneficiary) !== config.payoutMethod) return "The Nium beneficiary payout method must be SWIFT.";
-  const supportedPurposes = purposeOptions ?? config.purposes;
+  const supportedPurposes = purposeOptions ?? (hasStandardUsdSwiftAdmission(beneficiary) ? [] : config.purposes);
   if (!purposeCode || !supportedPurposes.some((purpose) => purpose.code === purposeCode)) return "Select a supported Nium payment purpose.";
   return "";
 };
@@ -219,6 +231,10 @@ export const beneficiaryTransferOption = (beneficiary: Beneficiary, provider?: P
 
   // Selection needs backend admission; payment-purpose validation happens when
   // the user chooses from the fetched provider list on the details screen.
+  if (isNiumProvider(provider.code) && hasStandardUsdSwiftAdmission(beneficiary)) {
+    const selectable = provider.supports_transfers && beneficiary.provider_id === provider.id;
+    return { visible: true, selectable, reason: selectable ? "" : "The selected provider is unavailable." };
+  }
   if (isNiumProvider(provider.code) && isSgdLocalBeneficiary(beneficiary)) {
     if (provider.supports_transfers && beneficiary.provider_id === provider.id && hasSgdLocalPreparation(beneficiary)) {
       return { visible: true, selectable: true, reason: "Payment terms and fees must be verified before Submit." };

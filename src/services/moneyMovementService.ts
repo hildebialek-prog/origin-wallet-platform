@@ -70,6 +70,11 @@ export interface Beneficiary {
   currency: string;
   payout_method?: string | null;
   edit_fields?: BeneficiaryEditFields;
+  standard_usd_swift_admission?: {
+    allowed: boolean; reason: string | null; expires_at: string | null;
+    beneficiary_id: number; provider_id: number; company_country: string;
+    destination_country: string; source_currency: string; destination_currency: string; payout_method: string;
+  } | null;
   payout_admission?: {
     allowed: boolean;
     reason: string | null;
@@ -249,6 +254,9 @@ export interface Transaction {
   currency: string;
   amount: string | number | null;
   fee_amount?: string | number | null;
+  fee_currency?: string | null;
+  nium_fee_observation?: { amount: string; currency: string; source: string; observed_at: string;
+    final: boolean; conflict: boolean; wallet_posting_verified: false } | null;
   description?: string | null;
   reference_text?: string | null;
   status: string;
