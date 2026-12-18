@@ -51,6 +51,7 @@ export async function paymentFingerprint(instruction: {
     beneficiary.address_line2, beneficiary.city, beneficiary.state, beneficiary.postal_code,
     beneficiary.edit_fields?.bank_account_type,
     [...(beneficiary.edit_fields?.routing ?? [])].sort((a, b) => a.type.localeCompare(b.type)).map(({ type, value }) => [type, value]),
+    ...(beneficiary.bank_country_code != null ? [beneficiary.bank_country_code] : []),
   ];
   const amount = instruction.sourceAmount.replace(/^0+(?=\d)/, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
   const input = [instruction.providerId, instruction.beneficiaryId, instruction.transferType,

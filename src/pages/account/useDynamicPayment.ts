@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { beneficiaryDestinationCountryCode } from "@/lib/beneficiaryCountry";
 import { useAuth } from "@/contexts/AuthContext";
 import { ApiRequestError } from "@/services/apiClient";
 import type { Balance, Beneficiary } from "@/services/moneyMovementService";
@@ -34,6 +35,7 @@ const financialTerminal = new Set(["cancelled", "refunded"]);
 export const isDynamicBeneficiaryCandidate = (beneficiary: Beneficiary, provider?: ProviderSummary) =>
   isNiumProvider(provider?.code) && provider?.status === "active" && provider.supports_transfers
   && beneficiary.provider_id === provider.id && ["active", "approved", "verified"].includes(normalizeStatus(beneficiary.status))
+  && beneficiaryDestinationCountryCode(beneficiary).toUpperCase() === beneficiary.country_code.toUpperCase()
   && typeof beneficiary.currency === "string" && /^[A-Z]{3}$/.test(beneficiary.currency) && beneficiary.currency !== "USD";
 
 export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolean, balances: readonly Balance[]) {
@@ -92,7 +94,8 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const sameIdentity = stateIdentity === identity;
   const currentIdentity = useRef(identity);
   currentIdentity.current = identity;
-  const beneficiaryScope = `${identity}:${beneficiaryId}:${selected?.provider_id}:${selected?.country_code}:${selected?.currency}:${selected?.payout_method}`;
+  const destinationCountry = selected ? beneficiaryDestinationCountryCode(selected) : undefined;
+  const beneficiaryScope = `${identity}:${beneficiaryId}:${selected?.provider_id}:${selected?.country_code}:${destinationCountry}:${selected?.currency}:${selected?.payout_method}`;
   const currentBeneficiaryScope = useRef(beneficiaryScope);
   currentBeneficiaryScope.current = beneficiaryScope;
   const purposeStatus = sameIdentity && purposes.scope === beneficiaryScope ? purposes.status
@@ -107,8 +110,9 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     : parsePreparationOptions(options?.financial_preparation);
   const available = !!preparation && options?.beneficiary.id === beneficiaryId
     && options.beneficiary.currency === selected?.currency && options.beneficiary.country_code === selected?.country_code
+    && beneficiaryDestinationCountryCode(options.beneficiary) === destinationCountry
     && preparation.beneficiary_id === beneficiaryId && preparation.destination_currency === selected?.currency
-    && preparation.destination_country === selected?.country_code && preparation.payout_rail === selected?.payout_method;
+    && preparation.destination_country === destinationCountry && preparation.payout_rail === selected?.payout_method;
   const currencies = available ? [preparation.destination_currency] : [];
   const rails = available ? [preparation.payout_rail] : [];
   const payoutRail = rails[0] ?? "";
@@ -222,12 +226,13 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     dynamicOptions(auth, beneficiaryId).then((result) => {
       if (!active || currentBeneficiaryScope.current !== beneficiaryScope) return;
       if (!result?.beneficiary || result.beneficiary.id !== beneficiaryId || result.beneficiary.currency !== selected?.currency
-        || result.beneficiary.country_code !== selected?.country_code) throw new Error("Beneficiary response changed or is incomplete. Refresh the beneficiary list.");
+        || result.beneficiary.country_code !== selected?.country_code
+        || beneficiaryDestinationCountryCode(result.beneficiary) !== destinationCountry) throw new Error("Beneficiary response changed or is incomplete. Refresh the beneficiary list.");
       setOptions(result);
       setRefusalCodes([...new Set([...reasonCodes(result.reason_codes), ...reasonCodes(result.quote_availability?.reason_codes)])]);
       const verifiedInput = parseVerifiedOptions(result.verified_preparation);
       const admitted = verifiedInput ?? parsePreparationOptions(result.financial_preparation);
-      if (admitted && admitted.beneficiary_id === beneficiaryId && admitted.destination_country === selected?.country_code
+      if (admitted && admitted.beneficiary_id === beneficiaryId && admitted.destination_country === destinationCountry
         && admitted.destination_currency === selected?.currency && admitted.payout_rail === selected?.payout_method) {
         setCurrency(admitted.destination_currency);
         setMode(admitted.supported_amount_modes[0]);

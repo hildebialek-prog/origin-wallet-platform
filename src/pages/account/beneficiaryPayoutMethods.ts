@@ -1,10 +1,13 @@
 import { ApiRequestError } from "@/services/apiClient";
 import type { NiumBeneficiaryPayoutMethods } from "@/services/moneyMovementService";
+import { beneficiaryDestinationCountry } from "./beneficiaryRequirements";
 
 export const matchesPayoutMethods = (metadata: NiumBeneficiaryPayoutMethods, form: {
-  providerId: string; beneficiaryType: string; countryCode: string; currency: string;
+  providerId: string; beneficiaryType: string; countryCode: string; bankCountryCode?: string; currency: string;
 }) => metadata?.provider_id === Number(form.providerId) && metadata.beneficiary_type === form.beneficiaryType &&
   metadata.country_code === form.countryCode && metadata.currency === form.currency &&
+  // Old metadata is compatible only with the same legacy selected destination.
+  (metadata.destination_country_code ?? metadata.bank_country_code ?? metadata.country_code) === beneficiaryDestinationCountry(form) &&
   Array.isArray(metadata.payout_methods) && metadata.payout_methods.length > 0 &&
   metadata.payout_methods.every((method) => method === "LOCAL" || method === "SWIFT");
 

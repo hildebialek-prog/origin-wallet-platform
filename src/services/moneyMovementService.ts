@@ -65,6 +65,8 @@ export interface Beneficiary {
   email?: string | null;
   phone?: string | null;
   country_code: string;
+  bank_country_code?: string | null;
+  destination_country_code?: string;
   currency: string;
   payout_method?: string | null;
   edit_fields?: BeneficiaryEditFields;
@@ -284,6 +286,7 @@ export interface BeneficiaryPayload {
   email?: string | null;
   phone?: string | null;
   country_code: string;
+  bank_country_code?: string | null;
   currency: string;
   bank_name?: string | null;
   bank_code?: string | null;
@@ -356,11 +359,11 @@ export const getBeneficiaries = async (params: AuthenticatedParams) =>
 export const getBeneficiary = (params: AuthenticatedParams & { beneficiaryId: number }) =>
   requestApi<Beneficiary>(`/user/users/${params.userId}/beneficiaries/${params.beneficiaryId}`, { token: params.token });
 
-export const createBeneficiary = (params: AuthenticatedParams & { payload: BeneficiaryPayload }) =>
+export const createBeneficiary = (params: AuthenticatedParams & { payload: BeneficiaryPayload; clientRequestId?: string }) =>
   requestApi<Beneficiary>(`/user/users/${params.userId}/beneficiaries`, {
     method: "POST",
     token: params.token,
-    body: { ...params.payload },
+    body: { ...params.payload, ...(params.clientRequestId ? { client_request_id: params.clientRequestId } : {}) },
   });
 
 export const updateBeneficiary = (params: AuthenticatedParams & { beneficiaryId: number; payload: Partial<BeneficiaryPayload> }) =>
@@ -513,26 +516,30 @@ export interface NiumBeneficiaryPayoutMethods {
   provider_id: number;
   beneficiary_type: string;
   country_code: string;
+  bank_country_code?: string | null;
+  destination_country_code?: string;
   currency: string;
   payout_methods: string[];
 }
 
 export const getBeneficiaryPayoutMethods = (params: AuthenticatedParams & {
-  providerId: string; beneficiaryType: string; countryCode: string; currency: string;
+  providerId: string; beneficiaryType: string; countryCode: string; bankCountryCode?: string; currency: string;
 }) => {
   const query = new URLSearchParams({
     provider_id: params.providerId, beneficiary_type: params.beneficiaryType,
     country_code: params.countryCode, currency: params.currency,
   });
+  if (params.bankCountryCode) query.set("bank_country_code", params.bankCountryCode);
   return requestApi<NiumBeneficiaryPayoutMethods>(`/user/users/${params.userId}/beneficiaries/payout-methods?${query}`, { token: params.token });
 };
 
 export const getBeneficiaryRequirements = (params: AuthenticatedParams & {
-  providerId: string; beneficiaryType: string; countryCode: string; currency: string; payoutMethod: string;
+  providerId: string; beneficiaryType: string; countryCode: string; bankCountryCode?: string; currency: string; payoutMethod: string;
 }) => {
   const query = new URLSearchParams({
     provider_id: params.providerId, beneficiary_type: params.beneficiaryType,
     country_code: params.countryCode, currency: params.currency, payout_method: params.payoutMethod,
   });
+  if (params.bankCountryCode) query.set("bank_country_code", params.bankCountryCode);
   return requestApi<NiumBeneficiaryRequirements>(`/user/users/${params.userId}/beneficiaries/requirements?${query}`, { token: params.token });
 };

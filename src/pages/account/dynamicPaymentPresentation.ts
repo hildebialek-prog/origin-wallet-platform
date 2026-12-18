@@ -1,6 +1,7 @@
 import { ApiRequestError } from "@/services/apiClient";
 import type { Beneficiary } from "@/services/moneyMovementService";
 import type { DynamicOptions, DynamicTransfer } from "@/services/niumDynamicService";
+import { beneficiaryDestinationCountryCode } from "@/lib/beneficiaryCountry";
 
 export const dynamicCustomerMessages = {
   unavailable: "This receiving account is currently unavailable for this transfer.",
@@ -51,7 +52,8 @@ export function maskedDynamicAccount(account?: string | null): string {
 export function dynamicReceivingAccountChoices(accounts: readonly Beneficiary[], selected: Beneficiary | null,
   options: DynamicOptions | null): Beneficiary[] {
   if (!selected || options?.beneficiary.id !== selected.id
-    || options.beneficiary.currency !== selected.currency || options.beneficiary.country_code !== selected.country_code) return [];
+    || options.beneficiary.currency !== selected.currency || options.beneficiary.country_code !== selected.country_code
+    || beneficiaryDestinationCountryCode(options.beneficiary) !== beneficiaryDestinationCountryCode(selected)) return [];
   return accounts.filter((account) => account.provider_id === selected.provider_id
     && (selected.user_id === undefined || account.user_id === undefined || account.user_id === selected.user_id)
     && ["active", "approved", "verified"].includes(account.status.toLowerCase())
@@ -62,7 +64,7 @@ export function dynamicReceivingAccountChoices(accounts: readonly Beneficiary[],
         || (corridor.status === "BLOCKED" && corridor.reason_codes.length > 0
           && corridor.reason_codes.every((reason) => reason === "dynamic_receiving_account_selection_required")))
       && corridor.receiving_account_ids.includes(account.id)
-      && corridor.destination_country === account.country_code && corridor.destination_currency === account.currency
+      && corridor.destination_country === beneficiaryDestinationCountryCode(account) && corridor.destination_currency === account.currency
       && corridor.payout_method === account.payout_method));
 }
 

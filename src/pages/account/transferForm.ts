@@ -1,3 +1,4 @@
+import { beneficiaryDestinationCountryCode } from "@/lib/beneficiaryCountry";
 import type { Beneficiary, Transfer, TransferPayload } from "@/services/moneyMovementService";
 import type { ProviderSummary, PurposeCodeOption } from "@/services/fxOrderService";
 import { normalizeStatus } from "@/lib/status";
@@ -128,6 +129,7 @@ const beneficiaryPayoutMethod = (beneficiary: Beneficiary | null) => {
 };
 
 const isSgdLocalBeneficiary = (beneficiary: Beneficiary) =>
+  beneficiaryDestinationCountryCode(beneficiary).toUpperCase() === beneficiary.country_code.toUpperCase() &&
   beneficiary.country_code === "SG" && beneficiary.currency === "SGD" && beneficiary.payout_method === "LOCAL" &&
   ["personal", "individual"].includes(beneficiary.beneficiary_type);
 
@@ -149,6 +151,7 @@ export const hasSgdLocalPreparation = (beneficiary: Beneficiary) => {
 };
 
 export const isNiumBeneficiaryAvailable = (beneficiary: Beneficiary) =>
+  beneficiaryDestinationCountryCode(beneficiary).toUpperCase() === beneficiary.country_code.toUpperCase() &&
   normalizeStatus(beneficiary.status) === "active" &&
   ((beneficiary.country_code === NIUM_HK_USD_SWIFT_CONFIG.destinationCountry &&
   beneficiary.currency === NIUM_HK_USD_SWIFT_CONFIG.destinationCurrency &&
@@ -165,6 +168,9 @@ export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourc
   allowSgdPreparation?: boolean;
 }) => {
   if (!isNiumProvider(provider.code)) return "";
+  if (beneficiaryDestinationCountryCode(beneficiary).toUpperCase() !== beneficiary.country_code.toUpperCase()) {
+    return "This receiving account requires separately verified cross-border payout authorization.";
+  }
   const config = NIUM_HK_USD_SWIFT_CONFIG;
   if (sourceCurrency !== config.sourceCurrency) return "Nium transfers currently require source currency USD.";
   if (isSgdLocalBeneficiary(beneficiary) && targetCurrency === "SGD") {

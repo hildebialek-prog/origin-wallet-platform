@@ -17,7 +17,8 @@ export type DynamicCustomerPricing = DynamicFeeClassification & {
 export type DynamicOptions = {
   financial_preparation?: unknown;
   verified_preparation?: unknown;
-  beneficiary: { id: number; name: string; currency: string; country_code: string };
+  beneficiary: { id: number; name: string; currency: string; country_code: string;
+    bank_country_code?: string | null; destination_country_code?: string };
   status: string; reason_codes: string[];
   dynamic_available?: boolean;
   source_currency?: string;

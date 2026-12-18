@@ -1,6 +1,6 @@
 import { CurrencyBadge } from "@/components/shared/CurrencyDisplay";
 /* eslint-disable react-refresh/only-export-components */
-import { useMemo, useState, useId, type ReactNode } from "react";
+import { useMemo, useState, useId, useRef, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -52,12 +52,16 @@ import {
   type BeneficiaryPayload,
 } from "@/services/moneyMovementService";
 import { ApiRequestError } from "@/services/apiClient";
-import { applyNiumRequirements, clearRoutingInputs, extraSchemaFields, fieldLabel, isSwiftOnlyCorridor, matchesNiumRequirements, normalizeBeneficiaryErrors, routingEntries, schemaErrors, schemaFormFields } from "./beneficiaryRequirements";
+import { beneficiaryCreationIntent, completeBeneficiaryCreationIntent, discardRejectedBeneficiaryIntent, type BeneficiaryCreationIntent } from "@/lib/beneficiaryCreationIntent";
+import { applyNiumRequirements, beneficiaryDestinationCountry, clearRoutingInputs, extraSchemaFields, fieldLabel, isSwiftOnlyCorridor, matchesNiumRequirements, normalizeBeneficiaryErrors, routingEntries, schemaErrors, schemaFormFields } from "./beneficiaryRequirements";
 import { beneficiaryRequirementsError, matchesPayoutMethods } from "./beneficiaryPayoutMethods";
 import { countryOptions, currencyOptions, formatDateTime, statusBadgeClassName } from "@/lib/money";
 import { getProviderDisplayName, isPrimaryProvider, PRIMARY_PROVIDER_NAME } from "@/lib/primaryProvider";
 
 type BeneficiaryStep = "basic" | "accountType" | "bank" | "review";
+
+// Keep the additional bank country scoped to the beneficiary wizard.
+const bankCountryOptions = [...countryOptions, { code: "BH", name: "Bahrain" }];
 
 export type BeneficiaryForm = {
   providerId: string;
@@ -68,6 +72,7 @@ export type BeneficiaryForm = {
   phoneCountryCode: string;
   phone: string;
   countryCode: string;
+  bankCountryCode: string;
   currency: string;
   bankName: string;
   bankCode: string;
@@ -103,6 +108,7 @@ export const emptyForm: BeneficiaryForm = {
   phoneCountryCode: "+852",
   phone: "",
   countryCode: "HK",
+  bankCountryCode: "",
   currency: "USD",
   bankName: "",
   bankCode: "",
@@ -156,6 +162,7 @@ export const toForm = (beneficiary?: Beneficiary | null): BeneficiaryForm => {
     phoneCountryCode: fields.contact_country_code ?? "+852",
     phone: beneficiary.phone || "",
     countryCode: beneficiary.country_code || "HK",
+    bankCountryCode: beneficiary.bank_country_code ?? "",
     currency: beneficiary.currency || "USD",
     bankName: beneficiary.bank_name || "",
     bankCode: beneficiary.bank_code || "",
@@ -190,6 +197,7 @@ export const buildPayload = (form: BeneficiaryForm, supportsAccountVerification 
     email: form.email.trim() || null,
     phone: phone || null,
     country_code: form.countryCode,
+    ...(form.bankCountryCode ? { bank_country_code: form.bankCountryCode } : {}),
     currency: form.currency,
     bank_name: form.bankName.trim() || null,
     bank_code: form.bankCode.trim() || null,
@@ -325,6 +333,7 @@ export const applyCountryChange = (form: BeneficiaryForm, countryCode: string): 
 export const validateBankForm = (form: BeneficiaryForm) => {
   if (form.accountRoute !== "bank") return "Wallet account recipients will be enabled after account-recipient APIs are confirmed.";
   if (!form.currency) return "Currency is required.";
+  if (!/^[A-Z]{2}$/.test(beneficiaryDestinationCountry(form))) return "Select a valid bank country.";
   if (!form.accountNumber.trim() && !form.iban.trim()) return "Enter either account number or IBAN before saving the beneficiary.";
   if (form.accountNumber.trim() && !form.confirmAccountNumber.trim()) return "Confirm the account number before saving the beneficiary.";
   if (form.accountNumber.trim() && form.accountNumber.trim() !== form.confirmAccountNumber.trim()) return "Account number and confirmation do not match.";
@@ -337,6 +346,8 @@ const AccountBeneficiaries = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Beneficiary | null>(null);
+  const creationIntent = useRef<BeneficiaryCreationIntent | null>(null);
+  const saveInFlight = useRef(false);
   const [draftForm, setForm] = useState<BeneficiaryForm>(emptyForm);
   const [step, setStep] = useState<BeneficiaryStep>("basic");
   const [formError, setFormError] = useState("");
@@ -362,23 +373,24 @@ const AccountBeneficiaries = () => {
   const beneficiaries = beneficiariesQuery.data ?? [];
   const selectedProvider = beneficiaryProviders.find((provider) => String(provider.id) === draftForm.providerId);
   const selectedCountry = countryOptions.find((country) => country.code === draftForm.countryCode);
+  const selectedBankCountry = bankCountryOptions.find((country) => country.code === beneficiaryDestinationCountry(draftForm));
   const isNium = isPrimaryProvider(selectedProvider);
   const requiresMetadata = !selectedProvider || isNium;
   const methodsQuery = useQuery({
-    queryKey: ["beneficiary-payout-methods", user?.id, token, draftForm.providerId, draftForm.beneficiaryType, draftForm.countryCode, draftForm.currency],
+    queryKey: ["beneficiary-payout-methods", user?.id, token, draftForm.providerId, draftForm.beneficiaryType, draftForm.countryCode, draftForm.bankCountryCode, draftForm.currency],
     enabled: dialogOpen && isNium && !!token && !!user?.id,
     retry: false,
     queryFn: async () => {
       const metadata = await getBeneficiaryPayoutMethods({
         userId: user!.id, token: token!, providerId: draftForm.providerId, beneficiaryType: draftForm.beneficiaryType,
-        countryCode: draftForm.countryCode, currency: draftForm.currency,
+        countryCode: draftForm.countryCode, bankCountryCode: draftForm.bankCountryCode || undefined, currency: draftForm.currency,
       });
       if (!matchesPayoutMethods(metadata, draftForm)) throw new Error("Supported payout methods do not match these beneficiary details.");
       return metadata;
     },
   });
   const payoutMethods = !methodsQuery.isFetching && !methodsQuery.isError ? methodsQuery.data?.payout_methods ?? [] : [];
-  const preferredMethod = draftForm.countryCode === "SG" && draftForm.currency === "SGD" &&
+  const preferredMethod = beneficiaryDestinationCountry(draftForm) === "SG" && draftForm.currency === "SGD" &&
     ["individual", "personal"].includes(draftForm.beneficiaryType) ? "LOCAL" : "SWIFT";
   // Resolve a create default only after authoritative discovery. Edits retain the saved method.
   const form = { ...draftForm, payoutMethod: !isNium || editing ? draftForm.payoutMethod
@@ -387,13 +399,13 @@ const AccountBeneficiaries = () => {
   const methodSupported = payoutMethods.includes(form.payoutMethod);
   const registeredEdit = isNium && editing && editing.is_registered !== false;
   const requirementsQuery = useQuery({
-    queryKey: ["beneficiary-requirements", user?.id, token, form.providerId, form.beneficiaryType, form.countryCode, form.currency, form.payoutMethod],
+    queryKey: ["beneficiary-requirements", user?.id, token, form.providerId, form.beneficiaryType, form.countryCode, form.bankCountryCode, form.currency, form.payoutMethod],
     enabled: dialogOpen && isNium && methodSupported && !!token && !!user?.id,
     retry: false,
     queryFn: async () => {
       const metadata = await getBeneficiaryRequirements({
         userId: user!.id, token: token!, providerId: form.providerId, beneficiaryType: form.beneficiaryType,
-        countryCode: form.countryCode, currency: form.currency, payoutMethod: form.payoutMethod,
+        countryCode: form.countryCode, bankCountryCode: form.bankCountryCode || undefined, currency: form.currency, payoutMethod: form.payoutMethod,
       });
       if (!matchesNiumRequirements(metadata, form)) throw new Error("The returned beneficiary requirements do not match the selected payment details.");
       return metadata;
@@ -402,12 +414,12 @@ const AccountBeneficiaries = () => {
   const requirements = isNium && methodSupported && !requirementsQuery.isFetching && !requirementsQuery.isError ? requirementsQuery.data : undefined;
   const submittedPayload = buildPayload(form, selectedProvider?.supports_account_verification === true, requirements);
   const changeForm = (next: BeneficiaryForm) => {
-    if (registeredEdit && ["providerId", "beneficiaryType", "countryCode", "currency", "payoutMethod"].some((key) => next[key] !== form[key])) {
+    if (registeredEdit && ["providerId", "beneficiaryType", "countryCode", "bankCountryCode", "currency", "payoutMethod"].some((key) => next[key] !== form[key])) {
       setFormError("A registered NIUM beneficiary cannot be converted to another country, currency, legal type or payout method. Use Add beneficiary to create separate payment details.");
       return;
     }
-    const changedCorridor = ["providerId", "beneficiaryType", "countryCode", "currency", "payoutMethod"].some((key) => next[key] !== form[key]);
-    const changedDimensions = ["providerId", "beneficiaryType", "countryCode", "currency"].some((key) => next[key] !== form[key]);
+    const changedCorridor = ["providerId", "beneficiaryType", "countryCode", "bankCountryCode", "currency", "payoutMethod"].some((key) => next[key] !== form[key]);
+    const changedDimensions = ["providerId", "beneficiaryType", "countryCode", "bankCountryCode", "currency"].some((key) => next[key] !== form[key]);
     setForm(changedCorridor ? clearRoutingInputs({ ...next, payoutMethod: isNium && !editing && changedDimensions ? "" : next.payoutMethod }) : next);
     setFieldErrors({});
     setFormError("");
@@ -492,6 +504,7 @@ const AccountBeneficiaries = () => {
   };
 
   const saveMutation = useMutation({
+    retry: false,
     mutationFn: async () => {
       const basicValidation = validateBasic();
       if (basicValidation) throw new Error(basicValidation);
@@ -510,17 +523,28 @@ const AccountBeneficiaries = () => {
         });
       }
 
+      // Freeze the key for this submit/draft, including errors and ambiguous responses.
+      // Reopening/reloading the same request also reuses its retained hash-to-ID entry.
+      creationIntent.current ??= await beneficiaryCreationIntent(String(user?.id), String(payload.provider_id), payload);
       return createBeneficiary({
         userId: user?.id as string,
         token: token as string,
         payload,
+        clientRequestId: creationIntent.current.id,
       });
     },
     onSuccess: async () => {
       await refreshBeneficiaries();
+      if (!editing && creationIntent.current) completeBeneficiaryCreationIntent(creationIntent.current);
+      saveInFlight.current = false;
       closeDialog();
     },
     onError: (error) => {
+      saveInFlight.current = false;
+      if (!editing && error instanceof ApiRequestError && error.payload?.creation_intent_can_reset === true && creationIntent.current) {
+        discardRejectedBeneficiaryIntent(creationIntent.current);
+        creationIntent.current = null;
+      }
       const message = error instanceof Error ? error.message : "Unable to save beneficiary.";
       setFormError(message);
       if (error instanceof ApiRequestError && error.errors) {
@@ -540,6 +564,8 @@ const AccountBeneficiaries = () => {
   });
 
   const closeDialog = () => {
+    if (saveInFlight.current) return;
+    creationIntent.current = null; // Retained storage entry survives close/reload/response loss.
     setDialogOpen(false);
     setEditing(null);
     setForm(emptyForm);
@@ -549,6 +575,8 @@ const AccountBeneficiaries = () => {
   };
 
   const openCreate = () => {
+    if (saveInFlight.current) return;
+    creationIntent.current = null;
     setEditing(null);
     setFieldErrors({});
     setForm({
@@ -561,6 +589,7 @@ const AccountBeneficiaries = () => {
   };
 
   const openEdit = (beneficiary: Beneficiary) => {
+    if (saveInFlight.current) return;
     setEditing(beneficiary);
     setFieldErrors({});
     setForm(toForm(beneficiary));
@@ -789,8 +818,9 @@ const AccountBeneficiaries = () => {
               {step === "bank" && (
                 <BankAccountStep
                   form={form}
-                  selectedCountry={selectedCountry}
-                  onCountryChange={handleCountryChange}
+                  selectedCountry={isNium ? selectedBankCountry : selectedCountry}
+                  onCountryChange={isNium ? (bankCountryCode) => changeForm({ ...form, bankCountryCode }) : handleCountryChange}
+                  legacyBankCountry={Boolean(isNium && editing && !editing.bank_country_code)}
                   onBack={goBack}
                   onChange={changeForm}
                   onContinue={goNext}
@@ -812,7 +842,11 @@ const AccountBeneficiaries = () => {
                   requirements={requirements}
                   editing={Boolean(editing)}
                   onBack={goBack}
-                  onSave={() => saveMutation.mutate()}
+                  onSave={() => {
+                    if (saveInFlight.current) return;
+                    saveInFlight.current = true;
+                    saveMutation.mutate();
+                  }}
                 />
               )}
             </div>
@@ -910,7 +944,7 @@ const BasicVendorStep = ({
       </div>
 
       <FormSelect
-        label="Country or region"
+        label="Beneficiary country"
         value={form.countryCode}
         selectedLabel={selectedCountry ? `${selectedCountry.code} - ${selectedCountry.name}` : form.countryCode}
         onChange={onCountryChange}
@@ -1048,6 +1082,7 @@ const BankAccountStep = ({
   onChange,
   onContinue,
   supportsAccountVerification,
+  legacyBankCountry,
   isNium, requirements, fieldErrors, payoutMethods,
 }: {
   form: BeneficiaryForm;
@@ -1057,6 +1092,7 @@ const BankAccountStep = ({
   onChange: (form: BeneficiaryForm) => void;
   onContinue: () => void;
   supportsAccountVerification: boolean;
+  legacyBankCountry?: boolean;
   isNium: boolean;
   requirements?: NiumBeneficiaryRequirements;
   payoutMethods: string[];
@@ -1088,17 +1124,19 @@ const BankAccountStep = ({
       <h2 className="text-xl font-semibold text-[#0f2442] dark:text-white">Bank account information</h2>
 
       <FormSelect
-        label="Bank location"
-        value={form.countryCode}
-        selectedLabel={selectedCountry ? `${selectedCountry.code} - ${selectedCountry.name}` : form.countryCode}
+        label="Bank country"
+        value={beneficiaryDestinationCountry(form)}
+        selectedLabel={selectedCountry ? `${selectedCountry.code} - ${selectedCountry.name}` : beneficiaryDestinationCountry(form)}
         onChange={onCountryChange}
       >
-        {countryOptions.map((country) => (
+        {(isNium ? bankCountryOptions : countryOptions).map((country) => (
           <SelectItem key={country.code} value={country.code}>
             {country.code} - {country.name}
           </SelectItem>
         ))}
       </FormSelect>
+
+      {legacyBankCountry && <p className="text-sm text-muted-foreground">Bank country was not recorded. The existing destination is retained when you save.</p>}
 
       <FormSelect
         label="Currency"
@@ -1248,7 +1286,7 @@ export const ReviewBeneficiaryStep = ({
           <ReviewItem label="Relationship" value={(vendorRelationshipLabels[form.vendorType] ?? form.vendorType)} />
           <ReviewItem label="Email" value={form.email || "-"} />
           <ReviewItem label="Phone" value={form.phone ? `${form.phoneCountryCode}${form.phone}` : "-"} />
-          <ReviewItem label="Country" value={country ? `${country.code} - ${country.name}` : form.countryCode} />
+          <ReviewItem label="Beneficiary country" value={country ? `${country.code} - ${country.name}` : form.countryCode} />
           <ReviewItem label="Address" value={fullAddress(form) || "-"} />
         </div>
       </div>
@@ -1257,6 +1295,7 @@ export const ReviewBeneficiaryStep = ({
         <SectionTitle icon={<Banknote className="h-5 w-5" />} title="Bank account information" />
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <ReviewItem label="Account route" value={form.accountRoute === "bank" ? "Bank account" : "Wallet account"} />
+          <ReviewItem label="Bank country" value={beneficiaryDestinationCountry(form)} />
           <ReviewItem label="Currency" value={<span translate="no">{form.currency}</span>} />
           <ReviewItem label="Account holder" value={form.companyName || form.fullName || "-"} />
           {(!requirements || requirements.fields.some((f) => f.name === "beneficiaryBankAccountType")) &&

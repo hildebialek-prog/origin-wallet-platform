@@ -1,13 +1,15 @@
 import type { BeneficiaryPayload, NiumBeneficiaryRequirements } from "@/services/moneyMovementService";
 import type { BeneficiaryForm } from "./AccountBeneficiaries";
 
-export const matchesNiumRequirements = (value: unknown, form: Pick<BeneficiaryForm, "countryCode" | "currency" | "payoutMethod" | "beneficiaryType">): value is NiumBeneficiaryRequirements => {
+export const beneficiaryDestinationCountry = (form: { countryCode: string; bankCountryCode?: string }) => form.bankCountryCode || form.countryCode;
+
+export const matchesNiumRequirements = (value: unknown, form: Pick<BeneficiaryForm, "countryCode" | "currency" | "payoutMethod" | "beneficiaryType"> & { bankCountryCode?: string }): value is NiumBeneficiaryRequirements => {
   if (!value || typeof value !== "object") return false;
   const metadata = value as Partial<NiumBeneficiaryRequirements>;
   const dimensions = metadata.dimensions;
   if (!dimensions || typeof dimensions !== "object" || Array.isArray(dimensions)) return false;
   const expected = {
-    destinationCountry: form.countryCode,
+    destinationCountry: beneficiaryDestinationCountry(form),
     destinationCurrency: form.currency,
     payoutMethod: form.payoutMethod,
     beneficiaryAccountType: ["company", "business", "corporate"].includes(form.beneficiaryType.toLowerCase()) ? "CORPORATE" : "INDIVIDUAL",
