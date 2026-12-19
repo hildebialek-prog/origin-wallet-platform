@@ -78,10 +78,12 @@ describe("Dynamic payment consent comparisons", () => {
       dynamic_available: true, status: "QUOTE_REFERENCE_ONLY", source_currency: "USD", reason_codes: [],
       provider_listing: { status: "LISTED", reason_codes: ["dynamic_customer_corridor_authorization_unverified"] },
       customer_entitlement: "VERIFIED", financial_authorization: "CUSTOMER_PRICING_AUTHORIZED", currency_scales: scales,
+      funding_binding: { provider_account_id: 2, balance_id: 3, source_currency: "USD" },
       supported_amount_modes: ["DESTINATION_AMOUNT"], executable_amount_modes: [], requires_instruction_validation: true,
       eligible_payout_rails: ["LOCAL"], quote_availability: { status: "QUOTE_REFERENCE_ONLY", reason_codes: [],
         supported_amount_modes: ["DESTINATION_AMOUNT"], destination_currencies: ["GBP"], payout_rail: "LOCAL" } };
     expect(quoteOptionsAvailable(options, 4)).toBe(true);
+    expect(quoteOptionsAvailable({ ...options, funding_binding: undefined }, 4)).toBe(false);
     expect(quoteOptionsAvailable({ ...options, supported_amount_modes: ["SOURCE_AMOUNT"] }, 4)).toBe(false);
     expect(quoteOptionsAvailable({ ...options, executable_amount_modes: ["DESTINATION_AMOUNT"] }, 4)).toBe(false);
     expect(quoteOptionsAvailable({ ...options, requires_instruction_validation: undefined }, 4)).toBe(false);
@@ -143,9 +145,9 @@ describe("Dynamic payment consent comparisons", () => {
   });
   it("compares the exact total debit rather than principal, including sub-cent balance storage", () => {
     expect(walletDebitError("1000", "1000.00000000")).toBe("");
-    expect(walletDebitError("1000", "999.99999999")).toContain("cannot cover");
-    expect(walletDebitError("1000", "980")).toContain("cannot cover");
-    expect(walletDebitError("9007199254740993.01", "9007199254740993.00999999")).toContain("cannot cover");
+    expect(walletDebitError("1000", "999.99999999")).toBe("Your available USD balance is insufficient for this transfer.");
+    expect(walletDebitError("1000", "980")).toBe("Your available USD balance is insufficient for this transfer.");
+    expect(walletDebitError("9007199254740993.01", "9007199254740993.00999999")).toBe("Your available USD balance is insufficient for this transfer.");
     expect(walletDebitError("9007199254740993.01", "9007199254740993.01000000")).toBe("");
   });
   it.each([undefined, null, 1000, "1e3", "-1", "1000.000000001"])("does not infer an exact balance from %s", (balance) => {

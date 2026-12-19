@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Beneficiary } from "@/services/moneyMovementService";
 import { swiftRequirements } from "@/test/beneficiaryFixtures";
 import AccountBeneficiaries from "./AccountBeneficiaries";
@@ -20,9 +20,12 @@ vi.mock("@/services/moneyMovementService", () => ({
   })),
 }));
 
-const renderPage = () => render(<MemoryRouter><QueryClientProvider client={new QueryClient({ defaultOptions: {
-  queries: { retry: false }, mutations: { retry: false },
-} })}><AccountBeneficiaries /></QueryClientProvider></MemoryRouter>);
+const clients: QueryClient[] = [];
+const renderPage = () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  clients.push(client);
+  return render(<MemoryRouter><QueryClientProvider client={client}><AccountBeneficiaries /></QueryClientProvider></MemoryRouter>);
+};
 const change = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const select = async (label: string, option: string) => {
   fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
@@ -38,13 +41,14 @@ const saveReview = async (label: "Create beneficiary" | "Save changes") => {
   fireEvent.click(screen.getByRole("button", { name: "Continue to review" }));
   expect(screen.getByText("Review vendor details")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: label }));
-  await waitFor(() => expect(screen.queryByText("Review vendor details")).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 };
 
 describe("safe beneficiary create, open, edit, save and reopen", () => {
   const scroll = HTMLElement.prototype.scrollIntoView;
   beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
   afterAll(() => { HTMLElement.prototype.scrollIntoView = scroll; });
+  afterEach(() => { cleanup(); clients.splice(0).forEach((client) => client.clear()); sessionStorage.clear(); });
   beforeEach(() => {
     mocks.list.mockReset().mockResolvedValue([]);
     mocks.create.mockReset();
@@ -59,6 +63,8 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     }));
   });
 
+  // Each case keeps three real wizard openings and two saves. The operator's full
+  // run exhausted the default 5-second budget after reaching the third dialog.
   it.each([
     ["HK", "USD", "business", "SWIFT", "HSBCHKHHHKH"],
     ["SG", "SGD", "individual", "LOCAL", "DBSSSGSG"],
@@ -85,7 +91,7 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     change(/Email \(optional\)/, "original@example.test");
     fireEvent.change(screen.getByPlaceholderText("Vendor's phone"), { target: { value: "12345678" } });
     if (country === "SG") {
-      await select("Country or region", "SG - Singapore");
+      await select("Beneficiary country", "SG - Singapore");
       await select("Vendor legal type", "Individual");
     }
     // Enter the bank step before currency discovery is complete for a new SG beneficiary.
@@ -112,7 +118,7 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     fireEvent.click(container.querySelector("svg.lucide-pencil")!.closest("button")!);
     await screen.findByText("Edit vendor");
     expect(screen.getByPlaceholderText("Vendor's phone")).toHaveValue("12345678");
-    expect(screen.getByRole("combobox", { name: "Country or region" })).toHaveTextContent(country);
+    expect(screen.getByRole("combobox", { name: "Beneficiary country" })).toHaveTextContent(country);
     change(/Email \(optional\)/, "edited@example.test");
     await bankStep();
     expect(screen.getByRole("combobox", { name: "Payout method" })).toHaveTextContent(method === "LOCAL" ? "Local bank transfer" : "SWIFT");
@@ -123,6 +129,7 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     fireEvent.change(screen.getByRole("combobox", { name: /Bank Account Type/ }), { target: { value: "Savings" } });
     await saveReview("Save changes");
     expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.update.mock.calls[0][0]).toMatchObject({ userId: "9", beneficiaryId: response.id });
     expect(mocks.update.mock.calls[0][0].payload).toEqual({ email: "edited@example.test",
       raw_data: { nium: { beneficiaryBankAccountType: "Savings" } } });
 
@@ -134,5 +141,5 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     expect(screen.getByLabelText(/^SWIFT \/ BIC/)).toHaveValue(bic);
     expect(screen.getByLabelText(/^Alias/)).toHaveValue("Saved alias");
     expect(mocks.create).toHaveBeenCalledTimes(1);
-  });
+  }, 15000);
 });

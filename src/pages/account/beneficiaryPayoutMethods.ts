@@ -14,6 +14,9 @@ export const matchesPayoutMethods = (metadata: NiumBeneficiaryPayoutMethods, for
 export const beneficiaryRequirementsError = (error: unknown) => {
   if (error instanceof ApiRequestError) {
     if (error.status === 0) return "Cannot connect to the beneficiary service. Check your connection and retry. If it continues, contact support; network or browser access restrictions may be involved.";
+    if (error.payload?.code === "dynamic_capability_evidence_expired") return "Supported destination information expired. Refresh before continuing.";
+    if (error.payload?.code === "dynamic_entitlement_unavailable") return "Beneficiary availability could not be verified for your account. Please retry or contact support.";
+    if (["dynamic_provider_unavailable", "dynamic_provider_response_malformed", "dynamic_client_evidence_unavailable"].includes(String(error.payload?.code))) return "Supported destinations are temporarily unavailable. Please retry later.";
     if (error.payload?.code === "beneficiary_corridor_unsupported" || error.status === 422) {
       return "This beneficiary corridor is not supported. Change the country, currency or payout method.";
     }

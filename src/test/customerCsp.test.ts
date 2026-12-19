@@ -68,7 +68,7 @@ describe("Customer production document policy source", () => {
     Reflect.apply(hook, { emitFile }, [{}, {}, false]);
     expect(plugin.apply).toBe("build");
     expect(emitFile).toHaveBeenCalledWith({ type: "asset", fileName: "_headers", source: customerSecurityHeadersFile(env) });
-    expect(customerSecurityHeadersFile(env)).toMatch(/^\/\*\n  Content-Security-Policy:/);
+    expect(customerSecurityHeadersFile(env)).toMatch(/^\/\*\n {2}Content-Security-Policy:/);
     expect(customerSecurityHeadersFile(env)).not.toContain("Content-Security-Policy-Report-Only");
     const netlify = readFileSync(resolve(process.cwd(), "netlify.toml"), "utf8");
     expect(netlify).toContain('publish = "dist"');

@@ -29,7 +29,7 @@ const openBank = async () => {
   await waitFor(() => expect(screen.queryByText("Beneficiary rail is not ready yet.")).not.toBeInTheDocument());
   fireEvent.click(screen.getAllByRole("button", { name: "Add beneficiary" })[0]);
   change(/Vendor's name/, "Fixture Person");
-  await select("Country or region", "SG - Singapore");
+  await select("Beneficiary country", "SG - Singapore");
   await select("Vendor legal type", "Individual");
   fireEvent.click(screen.getByRole("button", { name: "Continue to add accounts" }));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -160,9 +160,9 @@ describe("SGD Local beneficiary create and registered edit", () => {
     await screen.findAllByText("Saved Vendor");
     fireEvent.click(container.querySelector("svg.lucide-pencil")!.closest("button")!);
     await screen.findByText("Edit vendor");
-    await select("Country or region", "SG - Singapore");
+    await select("Beneficiary country", "SG - Singapore");
     expect(screen.getByText(/cannot be converted to another country/)).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "Country or region" })).toHaveTextContent("HK - Hong Kong");
+    expect(screen.getByRole("combobox", { name: "Beneficiary country" })).toHaveTextContent("HK - Hong Kong");
     fireEvent.click(screen.getByRole("button", { name: "Continue to add accounts" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await select("Currency", "SGD");

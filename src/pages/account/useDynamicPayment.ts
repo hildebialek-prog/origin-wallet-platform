@@ -38,7 +38,7 @@ export const isDynamicBeneficiaryCandidate = (beneficiary: Beneficiary, provider
   && beneficiaryDestinationCountryCode(beneficiary).toUpperCase() === beneficiary.country_code.toUpperCase()
   && typeof beneficiary.currency === "string" && /^[A-Z]{3}$/.test(beneficiary.currency) && beneficiary.currency !== "USD";
 
-export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolean, balances: readonly Balance[]) {
+export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolean, balances: readonly Balance[], resolution?: { balance_id?: number; provider_account_id?: number; contract_version_required?: string }) {
   const { user, token } = useAuth();
   const auth = { userId: String(user?.id ?? ""), token: token ?? "" };
   const storageKey = `origin-dynamic-payment:${auth.userId}`;
@@ -95,7 +95,8 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const currentIdentity = useRef(identity);
   currentIdentity.current = identity;
   const destinationCountry = selected ? beneficiaryDestinationCountryCode(selected) : undefined;
-  const beneficiaryScope = `${identity}:${beneficiaryId}:${selected?.provider_id}:${selected?.country_code}:${destinationCountry}:${selected?.currency}:${selected?.payout_method}`;
+  const resolverBinding = JSON.stringify(resolution ? [resolution.balance_id, resolution.provider_account_id, resolution.contract_version_required] : null);
+  const beneficiaryScope = `${resolverBinding}:${identity}:${beneficiaryId}:${selected?.provider_id}:${selected?.country_code}:${destinationCountry}:${selected?.currency}:${selected?.payout_method}`;
   const currentBeneficiaryScope = useRef(beneficiaryScope);
   currentBeneficiaryScope.current = beneficiaryScope;
   const purposeStatus = sameIdentity && purposes.scope === beneficiaryScope ? purposes.status
@@ -108,7 +109,8 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   const verifiedOptions = parseVerifiedOptions(options?.verified_preparation);
   const preparation = verifiedOptions ? { ...verifiedOptions, currency_scales: { USD: 8, [verifiedOptions.destination_currency]: 8 } }
     : parsePreparationOptions(options?.financial_preparation);
-  const available = !!preparation && options?.beneficiary.id === beneficiaryId
+  const available = (!resolution || (!!verifiedOptions && verifiedOptions.contract_version === resolution.contract_version_required
+    && verifiedOptions.balance_id === resolution.balance_id && verifiedOptions.provider_account_id === resolution.provider_account_id)) && !!preparation && options?.beneficiary.id === beneficiaryId
     && options.beneficiary.currency === selected?.currency && options.beneficiary.country_code === selected?.country_code
     && beneficiaryDestinationCountryCode(options.beneficiary) === destinationCountry
     && preparation.beneficiary_id === beneficiaryId && preparation.destination_currency === selected?.currency
@@ -633,7 +635,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   useEffect(() => () => {
     ++lookupSequence.current; lookupActive.current = false;
     cancelQuoteWork(); ++generation.current;
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   let quoteState: QuoteState = quote || rateQuote ? "valid" : quoteFailure;
   if (!sameIdentity || !available || !wallet) quoteState = "unavailable";

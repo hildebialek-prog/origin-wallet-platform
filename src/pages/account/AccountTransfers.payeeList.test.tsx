@@ -36,7 +36,7 @@ describe("SGD Local preparation", () => {
       providerById={new Map([[7, niumProvider]])} loading={false} onSelect={onSelect} /></MemoryRouter>);
     const button = screen.getByText("SG Individual").closest("button");
     expect(button).toBeEnabled();
-    expect(screen.getByText("Dynamic availability and recipient currencies will be checked after selection.")).toBeVisible();
+    expect(screen.getByText("Check payment availability for this recipient.")).toBeVisible();
     fireEvent.click(button!);
     expect(onSelect).toHaveBeenCalledWith(localBeneficiary);
     expect(beneficiaryTransferOption(localBeneficiary, niumProvider)).toMatchObject({ selectable: false, reason: NIUM_SG_SGD_LOCAL_UNAVAILABLE });
@@ -53,7 +53,7 @@ describe("SGD Local preparation", () => {
       providerById={new Map([[7, niumProvider]])} loading={false} onSelect={onSelect} /></MemoryRouter>);
     const button = screen.getByText("SG Individual").closest("button");
     expect(button).toBeEnabled();
-    expect(screen.getByText("Payment terms and fees must be verified before Submit.")).toBeVisible();
+    expect(screen.getByText("Check payment availability for this recipient.")).toBeVisible();
     fireEvent.click(button!);
     expect(onSelect).toHaveBeenCalledWith(payee);
     expect(payee.payout_admission?.allowed).toBe(false);
@@ -113,7 +113,7 @@ describe("Move funds payee list", () => {
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
     expect(screen.getByText("Missing Method Recipient").closest("button")).toBeEnabled();
     expect(screen.getByText("US Recipient").closest("button")).toBeEnabled();
-    expect(screen.getAllByText("Dynamic availability and recipient currencies will be checked after selection.")).toHaveLength(2);
+    expect(screen.getAllByText("Check payment availability for this recipient.")).toHaveLength(3);
     expect(beneficiaryTransferOption(beneficiary({ payout_method: null }), niumProvider).selectable).toBe(false);
     expect(beneficiaryTransferOption(beneficiary({ country_code: "US" }), niumProvider).selectable).toBe(false);
   });

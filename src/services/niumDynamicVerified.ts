@@ -118,6 +118,7 @@ export function parseReferencePayment(v: unknown): ReferencePayment | null {
     || v.fees !== null || v.total_usd_debit !== null || v.financial_valid_until !== null
     || !["SOURCE_AMOUNT","DESTINATION_AMOUNT"].includes(String(v.amount_mode)) || !positive(v.entered_amount)
     || !object(v.instruction) || Object.keys(v.instruction).sort().join() !== "comment,purpose_code,source_of_funds"
+    // eslint-disable-next-line no-control-regex -- Security validation rejects U+0000-U+001F and U+007F in reference-only instructions.
     || !Object.values(v.instruction).every((x) => typeof x === "string" && x.trim() === x && x.length > 0 && new TextEncoder().encode(x).length <= 255 && !/[\u0000-\u001f\u007f]/.test(x))
     || !Array.isArray(v.reason_codes) || !v.reason_codes.length
     || !v.reason_codes.every((r) => typeof r === "string" && /^dynamic_[a-z0-9_]{1,85}$/.test(r)) || !object(v.quote)
@@ -153,6 +154,7 @@ export function parseVerifiedPayment(v: unknown): VerifiedPayment | null {
     || v.currency_scales.USD !== 2 || v.currency_scales[String(v.destination_currency)] === undefined
     || !Array.isArray(v.reason_codes) || v.reason_codes.length || !object(v.instruction)
     || Object.keys(v.instruction).sort().join() !== "comment,purpose_code,source_of_funds"
+    // eslint-disable-next-line no-control-regex -- Security validation rejects U+0000-U+001F and U+007F in verified instructions.
     || !Object.values(v.instruction).every((x) => typeof x === "string" && x.trim() === x && x.length > 0 && new TextEncoder().encode(x).length <= 255 && !/[\u0000-\u001f\u007f]/.test(x))
     || !object(v.financial_values)) return null;
   const f = v.financial_values;

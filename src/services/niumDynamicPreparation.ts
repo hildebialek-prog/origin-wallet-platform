@@ -39,6 +39,7 @@ export type PreparationCandidate = PreparationScope & {
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const code = (v: unknown, pattern: RegExp): v is string => typeof v === "string" && pattern.test(v);
+// eslint-disable-next-line no-control-regex -- Security validation rejects U+0000-U+001F and U+007F in exact preparation text.
 const text = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 255 && v.trim() === v && !/[\u0000-\u001f\u007f]/.test(v);
 const id = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 const decimal = (v: unknown): v is string => code(v, /^(0|[1-9]\d*)(\.\d+)?$/) && v.length <= 128;

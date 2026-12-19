@@ -1,7 +1,7 @@
 import { CurrencyBadge } from "@/components/shared/CurrencyDisplay";
 /* eslint-disable react-refresh/only-export-components */
-import { useMemo, useState, useId, useRef, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useMemo, useState, useId, useRef, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -57,6 +57,8 @@ import { applyNiumRequirements, beneficiaryDestinationCountry, clearRoutingInput
 import { beneficiaryRequirementsError, matchesPayoutMethods } from "./beneficiaryPayoutMethods";
 import { countryOptions, currencyOptions, formatDateTime, statusBadgeClassName } from "@/lib/money";
 import { getProviderDisplayName, isPrimaryProvider, PRIMARY_PROVIDER_NAME } from "@/lib/primaryProvider";
+
+import { resetDynamicBeneficiary, useDynamicBeneficiaryDiscovery } from "./useDynamicBeneficiaryDiscovery";
 
 type BeneficiaryStep = "basic" | "accountType" | "bank" | "review";
 
@@ -343,6 +345,9 @@ export const validateBankForm = (form: BeneficiaryForm) => {
 const AccountBeneficiaries = () => {
   const { user, token } = useAuth();
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const [dynamicCreate, setDynamicCreate] = useState(false);
+  const autoOpened = useRef(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Beneficiary | null>(null);
@@ -376,9 +381,10 @@ const AccountBeneficiaries = () => {
   const selectedBankCountry = bankCountryOptions.find((country) => country.code === beneficiaryDestinationCountry(draftForm));
   const isNium = isPrimaryProvider(selectedProvider);
   const requiresMetadata = !selectedProvider || isNium;
+  const dynamicDiscovery = useDynamicBeneficiaryDiscovery({ userId: String(user?.id ?? ""), token: token ?? "" }, draftForm, dialogOpen && dynamicCreate && isNium && !editing);
   const methodsQuery = useQuery({
     queryKey: ["beneficiary-payout-methods", user?.id, token, draftForm.providerId, draftForm.beneficiaryType, draftForm.countryCode, draftForm.bankCountryCode, draftForm.currency],
-    enabled: dialogOpen && isNium && !!token && !!user?.id,
+    enabled: dialogOpen && !dynamicCreate && isNium && !!token && !!user?.id,
     retry: false,
     queryFn: async () => {
       const metadata = await getBeneficiaryPayoutMethods({
@@ -389,18 +395,18 @@ const AccountBeneficiaries = () => {
       return metadata;
     },
   });
-  const payoutMethods = !methodsQuery.isFetching && !methodsQuery.isError ? methodsQuery.data?.payout_methods ?? [] : [];
+  const payoutMethods = dynamicCreate ? dynamicDiscovery.data?.payout_methods ?? [] : !methodsQuery.isFetching && !methodsQuery.isError ? methodsQuery.data?.payout_methods ?? [] : [];
   const preferredMethod = beneficiaryDestinationCountry(draftForm) === "SG" && draftForm.currency === "SGD" &&
     ["individual", "personal"].includes(draftForm.beneficiaryType) ? "LOCAL" : "SWIFT";
   // Resolve a create default only after authoritative discovery. Edits retain the saved method.
-  const form = { ...draftForm, payoutMethod: !isNium || editing ? draftForm.payoutMethod
+  const form = { ...draftForm, payoutMethod: !isNium || editing || dynamicCreate ? draftForm.payoutMethod
     : payoutMethods.includes(draftForm.payoutMethod) ? draftForm.payoutMethod
       : payoutMethods.includes(preferredMethod) ? preferredMethod : payoutMethods.length === 1 ? payoutMethods[0] : "" };
   const methodSupported = payoutMethods.includes(form.payoutMethod);
   const registeredEdit = isNium && editing && editing.is_registered !== false;
   const requirementsQuery = useQuery({
     queryKey: ["beneficiary-requirements", user?.id, token, form.providerId, form.beneficiaryType, form.countryCode, form.bankCountryCode, form.currency, form.payoutMethod],
-    enabled: dialogOpen && isNium && methodSupported && !!token && !!user?.id,
+    enabled: dialogOpen && !dynamicCreate && isNium && methodSupported && !!token && !!user?.id,
     retry: false,
     queryFn: async () => {
       const metadata = await getBeneficiaryRequirements({
@@ -411,7 +417,7 @@ const AccountBeneficiaries = () => {
       return metadata;
     },
   });
-  const requirements = isNium && methodSupported && !requirementsQuery.isFetching && !requirementsQuery.isError ? requirementsQuery.data : undefined;
+  const requirements = dynamicCreate ? dynamicDiscovery.requirements : isNium && methodSupported && !requirementsQuery.isFetching && !requirementsQuery.isError ? requirementsQuery.data : undefined;
   const submittedPayload = buildPayload(form, selectedProvider?.supports_account_verification === true, requirements);
   const changeForm = (next: BeneficiaryForm) => {
     if (registeredEdit && ["providerId", "beneficiaryType", "countryCode", "bankCountryCode", "currency", "payoutMethod"].some((key) => next[key] !== form[key])) {
@@ -420,6 +426,9 @@ const AccountBeneficiaries = () => {
     }
     const changedCorridor = ["providerId", "beneficiaryType", "countryCode", "bankCountryCode", "currency", "payoutMethod"].some((key) => next[key] !== form[key]);
     const changedDimensions = ["providerId", "beneficiaryType", "countryCode", "bankCountryCode", "currency"].some((key) => next[key] !== form[key]);
+    if (dynamicCreate) {
+      setForm(resetDynamicBeneficiary(form, next)); setFieldErrors({}); setFormError(""); return;
+    }
     setForm(changedCorridor ? clearRoutingInputs({ ...next, payoutMethod: isNium && !editing && changedDimensions ? "" : next.payoutMethod }) : next);
     setFieldErrors({});
     setFormError("");
@@ -459,12 +468,14 @@ const AccountBeneficiaries = () => {
     if (!selectedProvider) return "Beneficiary rail is not available yet.";
     if (!form.fullName.trim()) return "Vendor name is required.";
     if (!form.countryCode) return "Country or region is required.";
+    if (dynamicCreate && !/^[A-Z]{2}$/.test(form.countryCode)) return "Enter the two-letter beneficiary residence country code.";
     if (!form.beneficiaryType) return "Vendor legal type is required.";
     if (!form.vendorType) return "Vendor relationship type is required.";
     return "";
   };
 
   const validateBank = () => {
+    if (dynamicCreate && (!requirements || Date.parse(dynamicDiscovery.requirements?.expires_at ?? "") <= Date.now())) return "Refresh the exact beneficiary requirements before continuing.";
     if (requiresMetadata && !requirements) return "Load the supported beneficiary requirements before continuing.";
     const errors = isNium && requirements ? schemaErrors(form, submittedPayload, requirements) : {};
     if (!form.accountNumber.trim() && !form.iban.trim()) {
@@ -545,7 +556,8 @@ const AccountBeneficiaries = () => {
         discardRejectedBeneficiaryIntent(creationIntent.current);
         creationIntent.current = null;
       }
-      const message = error instanceof Error ? error.message : "Unable to save beneficiary.";
+      const message = dynamicCreate ? "Unable to save this beneficiary. Check the highlighted fields and retry the same registration, or contact support."
+        : error instanceof Error ? error.message : "Unable to save beneficiary.";
       setFormError(message);
       if (error instanceof ApiRequestError && error.errors) {
         setFieldErrors(normalizeBeneficiaryErrors(error.errors, form, requirements));
@@ -574,14 +586,16 @@ const AccountBeneficiaries = () => {
     setFormError("");
   };
 
-  const openCreate = () => {
+  const openCreate = (dynamic = false) => {
     if (saveInFlight.current) return;
     creationIntent.current = null;
     setEditing(null);
+    setDynamicCreate(dynamic);
     setFieldErrors({});
     setForm({
       ...emptyForm,
-      providerId: beneficiaryProviders[0] ? String(beneficiaryProviders[0].id) : "",
+      providerId: dynamic ? String(beneficiaryProviders.find(isPrimaryProvider)?.id ?? "") : beneficiaryProviders[0] ? String(beneficiaryProviders[0].id) : "",
+      ...(dynamic ? { countryCode: "", bankCountryCode: "", currency: "", payoutMethod: "", bankAccountType: "" } : {}),
     });
     setStep("basic");
     setFormError("");
@@ -590,6 +604,7 @@ const AccountBeneficiaries = () => {
 
   const openEdit = (beneficiary: Beneficiary) => {
     if (saveInFlight.current) return;
+    setDynamicCreate(false);
     setEditing(beneficiary);
     setFieldErrors({});
     setForm(toForm(beneficiary));
@@ -597,6 +612,12 @@ const AccountBeneficiaries = () => {
     setFormError("");
     setDialogOpen(true);
   };
+
+  useEffect(() => {
+    if (searchParams.get("dynamic") === "1" && !autoOpened.current && beneficiaryProviders.some(isPrimaryProvider)) {
+      autoOpened.current = true; openCreate(true);
+    }
+  }, [searchParams, beneficiaryProviders]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleCountryChange = (countryCode: string) => changeForm(applyCountryChange(form, countryCode));
 
@@ -612,10 +633,14 @@ const AccountBeneficiaries = () => {
               Add vendor identity and destination account details before creating live transfers.
             </p>
           </div>
-          <Button onClick={openCreate} className="h-11 rounded-full bg-[#15803d] px-6 text-[1rem] font-semibold text-white hover:bg-[#166534]">
-            <Plus className="mr-2 h-4 w-4" />
-            Add beneficiary
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline"><Link to="/account/transfers">Make a payment</Link></Button>
+            <Button variant="outline" onClick={() => openCreate(true)} disabled={!beneficiaryProviders.some(isPrimaryProvider)}>Add Dynamic beneficiary</Button>
+            <Button onClick={() => openCreate()} className="h-11 rounded-full bg-[#15803d] px-6 text-[1rem] font-semibold text-white hover:bg-[#166534]">
+              <Plus className="mr-2 h-4 w-4" />
+              Add beneficiary
+            </Button>
+          </div>
         </div>
 
         {beneficiaryProviders.length === 0 && (
@@ -738,10 +763,13 @@ const AccountBeneficiaries = () => {
                         Add verified vendor and recipient bank details before submitting live payouts.
                       </p>
                     </div>
-                    <Button onClick={openCreate} className="rounded-full bg-[#15803d] px-6 font-semibold text-white hover:bg-[#166534]">
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" onClick={() => openCreate(true)} disabled={!beneficiaryProviders.some(isPrimaryProvider)}>Add Dynamic beneficiary</Button>
+                      <Button onClick={() => openCreate()} className="rounded-full bg-[#15803d] px-6 font-semibold text-white hover:bg-[#166534]">
                       <Plus className="mr-2 h-4 w-4" />
                       Add beneficiary
                     </Button>
+                    </div>
                   </div>
                 )}
               </CardContent>
@@ -774,8 +802,16 @@ const AccountBeneficiaries = () => {
               </div>
             ) : null}
 
+            {dynamicCreate && <div role="status" className="mt-4 space-y-2 text-sm text-muted-foreground">
+              <p>Choose a destination supported for your account. Registration readiness does not authorize a payment.</p>
+              <p>{dynamicDiscovery.query.isFetching ? "Loading supported destinations and requirements…"
+                : dynamicDiscovery.query.isError ? beneficiaryRequirementsError(dynamicDiscovery.query.error)
+                : dynamicDiscovery.expired ? "These requirements expired. Refresh before continuing."
+                : dynamicDiscovery.data?.countries.length === 0 ? "No supported destinations are currently available." : ""}</p>
+              <Button variant="outline" disabled={dynamicDiscovery.query.isFetching} onClick={() => dynamicDiscovery.query.refetch()}>Refresh supported destinations</Button>
+            </div>}
             {registeredEdit && <p className="mt-4 text-sm text-muted-foreground">Editing an existing registered NIUM beneficiary. Country, currency, legal type and payout method must stay the same. Use Add beneficiary for a different corridor.</p>}
-            {requiresMetadata && (step === "bank" || step === "review") && !requirements && (
+            {requiresMetadata && !dynamicCreate && (step === "bank" || step === "review") && !requirements && (
               <div role="status" className="mt-6 space-y-3 rounded-xl border p-4">
                 <p>{!selectedProvider ? "Beneficiary provider is unavailable. Reload the provider before continuing."
                   : methodsQuery.isFetching || requirementsQuery.isFetching ? "Loading supported beneficiary requirements…"
@@ -799,6 +835,7 @@ const AccountBeneficiaries = () => {
                 <BasicVendorStep
                   form={form}
                   selectedProvider={selectedProvider}
+                  dynamicCountryInput={dynamicCreate}
                   selectedCountry={selectedCountry}
                   onCountryChange={handleCountryChange}
                   onChange={changeForm}
@@ -829,6 +866,8 @@ const AccountBeneficiaries = () => {
                   requirements={requirements}
                   payoutMethods={isNium ? payoutMethods : ["LOCAL", "SWIFT"]}
                   fieldErrors={fieldErrors}
+                  dynamicCountries={dynamicCreate ? dynamicDiscovery.data?.countries ?? [] : undefined}
+                  dynamicCurrencies={dynamicCreate ? dynamicDiscovery.data?.currencies ?? [] : undefined}
                 />
               )}
 
@@ -863,9 +902,10 @@ const BasicVendorStep = ({
   selectedCountry,
   onCountryChange,
   onChange,
-  onContinue,
+  onContinue, dynamicCountryInput,
 }: {
   form: BeneficiaryForm;
+  dynamicCountryInput?: boolean;
   selectedProvider?: ProviderSummary;
   selectedCountry?: { code: string; name: string };
   onCountryChange: (countryCode: string) => void;
@@ -943,7 +983,10 @@ const BasicVendorStep = ({
         <FormInput label="Postal code" value={form.postalCode} onChange={(value) => onChange({ ...form, postalCode: value })} />
       </div>
 
-      <FormSelect
+      {dynamicCountryInput ? <div className="space-y-2">
+        <FormInput label="Beneficiary country" value={form.countryCode} placeholder="Two-letter country code" onChange={(value) => onCountryChange(value.toUpperCase())} />
+        <p className="text-sm text-muted-foreground">Enter the beneficiary’s residence country. Supported bank destinations are selected separately and verified for your account.</p>
+      </div> : <FormSelect
         label="Beneficiary country"
         value={form.countryCode}
         selectedLabel={selectedCountry ? `${selectedCountry.code} - ${selectedCountry.name}` : form.countryCode}
@@ -954,7 +997,7 @@ const BasicVendorStep = ({
             {country.code} - {country.name}
           </SelectItem>
         ))}
-      </FormSelect>
+      </FormSelect>}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <FormSelect
@@ -1083,7 +1126,7 @@ const BankAccountStep = ({
   onContinue,
   supportsAccountVerification,
   legacyBankCountry,
-  isNium, requirements, fieldErrors, payoutMethods,
+  isNium, requirements, fieldErrors, payoutMethods, dynamicCountries, dynamicCurrencies,
 }: {
   form: BeneficiaryForm;
   selectedCountry?: { code: string; name: string };
@@ -1096,6 +1139,8 @@ const BankAccountStep = ({
   isNium: boolean;
   requirements?: NiumBeneficiaryRequirements;
   payoutMethods: string[];
+  dynamicCountries?: string[];
+  dynamicCurrencies?: string[];
   fieldErrors: Record<string, string>;
 }) => (
   <div className="space-y-7">
@@ -1125,11 +1170,11 @@ const BankAccountStep = ({
 
       <FormSelect
         label="Bank country"
-        value={beneficiaryDestinationCountry(form)}
+        value={dynamicCountries ? form.bankCountryCode : beneficiaryDestinationCountry(form)}
         selectedLabel={selectedCountry ? `${selectedCountry.code} - ${selectedCountry.name}` : beneficiaryDestinationCountry(form)}
         onChange={onCountryChange}
       >
-        {(isNium ? bankCountryOptions : countryOptions).map((country) => (
+        {(dynamicCountries ? dynamicCountries.map((code) => ({ code, name: countryOptions.find((item) => item.code === code)?.name ?? code })) : isNium ? bankCountryOptions : countryOptions).map((country) => (
           <SelectItem key={country.code} value={country.code}>
             {country.code} - {country.name}
           </SelectItem>
@@ -1150,7 +1195,7 @@ const BankAccountStep = ({
           })
         }
       >
-        {currencyOptions.map((currency) => (
+        {(dynamicCurrencies ?? currencyOptions).map((currency) => (
           <CurrencySelectItem key={currency} value={currency} />
         ))}
       </FormSelect>

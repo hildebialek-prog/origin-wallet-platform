@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -235,6 +236,7 @@ export function DynamicResult({ payment: p, onNewPayment }: { payment: DynamicPa
       <DynamicRecipientAmount currency={t.destination_amount.currency} amount={t.destination_amount.amount} method={t.payout_rail ?? (t.execution_contract_version === 2 ? "LOCAL" : undefined)} />
       <p className={`${muted} break-all`}>Transfer ID: {t.id}</p></>}
     {p.saved && !t && <p role="status">{dynamicCustomerMessages.uncertain}</p>}
+    {t && <Link to="/account/transactions" className="text-sm font-semibold text-[#15803d] underline">View transaction details and history</Link>}
     {p.saved?.id && <Button variant="outline" onClick={p.refreshStatus}>Refresh payment status</Button>}
     {p.saved?.id && t && p.saved.id === t.id
       && <Button className={button} disabled={p.busy} onClick={onNewPayment}>New transfer</Button>}

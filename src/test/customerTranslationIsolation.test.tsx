@@ -4,6 +4,7 @@ import App from "@/App";
 import LanguageSelector from "@/components/LanguageSelector";
 import { LANGUAGES, LanguageProvider, TRANSLATION_NOTICE } from "@/contexts/LanguageContext";
 import { customerAuthStorageKey, customerSessionVersion } from "@/contexts/AuthContext";
+import { buildApiUrl } from "@/services/apiClient";
 
 const user = { id: 7, email: "customer@example.test", full_name: "Synthetic Customer", phone: null,
   status: "active", kyc_status: "approved", profile: null, roles: ["customer"] };
@@ -15,11 +16,17 @@ const enter = (path: string) => {
   window.history.replaceState(null, "", path);
   return render(<App />);
 };
-const assertLocalScriptInventory = () => {
+const isCustomerAuthRequest = (input: unknown) => {
+  const expected = new URL(buildApiUrl("/auth/"), location.href);
+  const actual = new URL(String(input), location.href);
+  return actual.origin === expected.origin && actual.pathname.startsWith(expected.pathname);
+};
+const assertLocalScriptInventory = (noticeExpected = true) => {
   // JSDOM DOM observation only. HTTP CSP/execution/network enforcement needs a browser.
   expect([...document.scripts].filter(script => script.src && new URL(script.src).origin !== location.origin)).toEqual([]);
   expect(document.querySelector('script[src*="translate"], script[src*="analytics"], .goog-te-combo')).toBeNull();
-  expect(screen.getByRole("status", { name: "Translation availability" })).toHaveTextContent(TRANSLATION_NOTICE);
+  if (noticeExpected) expect(screen.getByRole("status", { name: "Translation availability" })).toHaveTextContent(TRANSLATION_NOTICE);
+  else expect(screen.queryByRole("status", { name: "Translation availability" })).not.toBeInTheDocument();
 };
 
 describe("Customer sensitive routes with translation suspended", () => {
@@ -33,7 +40,7 @@ describe("Customer sensitive routes with translation suspended", () => {
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
       const url = String(input);
-      if (!url.startsWith("https://api.auth.example.test/api/auth/")) throw new Error("Unexpected test destination");
+      if (!isCustomerAuthRequest(url)) throw new Error("Unexpected test destination");
       return url.endsWith("/security")
         ? json({ mandatory: true, enrolled: true, confirmed_at: "2026-11-25T00:00:00Z", recovery_codes_remaining: 10 })
         : json({ user });
@@ -68,7 +75,7 @@ describe("Customer sensitive routes with translation suspended", () => {
     await waitFor(() => expect(screen.getByText(/Recovery codes remaining: 10/)).toBeInTheDocument());
     assertLocalScriptInventory();
     expect(localStorage.getItem("website_language")).toBe("zh-CN");
-    expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).startsWith("https://api.auth.example.test/api/auth/"))).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.every(([url]) => isCustomerAuthRequest(url))).toBe(true);
   });
 
   it("retains a public language choice across navigation into Login", async () => {
@@ -90,7 +97,7 @@ describe("Customer sensitive routes with translation suspended", () => {
     expect(screen.getByRole("button")).toHaveTextContent(language.code.toUpperCase());
     expect(localStorage.getItem("website_language")).toBe(language.code);
     expect(localStorage.getItem("google_translate_language")).toBe(language.googleCode);
-    assertLocalScriptInventory();
+    assertLocalScriptInventory(language.code !== "en");
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -126,6 +133,6 @@ describe("Customer sensitive routes with translation suspended", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel and restart" }));
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:synthetic-qr");
     expect(screen.queryByText("SYNTHETICKEY")).not.toBeInTheDocument();
-    expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).startsWith("https://api.auth.example.test/api/auth/"))).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.every(([url]) => isCustomerAuthRequest(url))).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import AccountTransfers from "./AccountTransfers";
+import { paymentResolution } from "@/test/niumCustomerFlowFixtures";
 import { webcrypto } from "node:crypto";
 import { ApiRequestError } from "@/services/apiClient";
 import { claimPaymentIdentity, readPaymentIdentity, rememberPaymentTransfer } from "./paymentSafety";
@@ -11,9 +12,10 @@ import type { Transfer } from "@/services/moneyMovementService";
 const api = vi.hoisted(() => ({ getProviders: vi.fn(), getNiumPurposeCodes: vi.fn(), getBalances: vi.fn(),
   getBeneficiaries: vi.fn(), getTransfers: vi.fn(), createTransfer: vi.fn(), reviewTransfer: vi.fn(),
   getTransfer: vi.fn(), getBeneficiary: vi.fn(), requestSgdRecoveryReview: vi.fn(), recoverSgdCapturedOutcome: vi.fn(),
-  submitTransfer: vi.fn(), syncTransferStatus: vi.fn(), cancelTransfer: vi.fn() }));
+  resolveNiumPaymentFlow: vi.fn(), submitTransfer: vi.fn(), syncTransferStatus: vi.fn(), cancelTransfer: vi.fn() }));
 vi.mock("@/services/moneyMovementService", () => api);
 vi.mock("@/services/fxOrderService", () => api);
+vi.mock("@/services/niumCustomerFlow", async (original) => ({ ...await original<typeof import("@/services/niumCustomerFlow")>(), resolveNiumPaymentFlow: api.resolveNiumPaymentFlow }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "12", kycStatus: "approved" }, token: "customer-token" }) }));
 vi.mock("@/components/ui/select", () => ({
   Select: ({ value, onValueChange, children }: { value: string; onValueChange: (value: string) => void; children: React.ReactNode }) =>
@@ -48,7 +50,7 @@ const details = async (amount = "5") => {
   const payeeButton = await screen.findByRole("button", { name: /Synthetic SG payee/ });
   expect(payeeButton).toBeEnabled();
   fireEvent.click(payeeButton);
-  fireEvent.change(screen.getByPlaceholderText("Enter an amount"), { target: { value: amount } });
+  fireEvent.change(await screen.findByPlaceholderText("Enter an amount"), { target: { value: amount } });
   await screen.findByRole("option", { name: "Truthful purpose" });
   fireEvent.change(screen.getAllByRole("combobox")[1], { target: { value: "TRUTHFUL" } });
   fireEvent.change(screen.getByPlaceholderText("INV-2026-001, PO-12345"), { target: { value: "INV-NEW" } });
@@ -61,6 +63,7 @@ beforeEach(() => {
   vi.stubGlobal("navigator", { locks: { request: async (_name: string, callback: () => unknown) => callback() } });
   api.getProviders.mockResolvedValue({ data: [{ id: 10, code: "nium", name: "Nium", status: "active", supports_transfers: true }] });
   api.getBeneficiaries.mockResolvedValue([payee]);
+  api.resolveNiumPaymentFlow.mockResolvedValue({ ...paymentResolution(payee, "STANDARD_SGD_LOCAL"), balance_id: 1 });
   api.getBeneficiary.mockResolvedValue(payee);
   api.getBalances.mockResolvedValue([{ id: 1, provider_id: 10, currency: "USD", available_balance: "85" }]);
   api.getTransfers.mockResolvedValue([]);
@@ -113,7 +116,7 @@ describe("customer standard SGD transfer lifecycle", () => {
     await screen.findByText("Complete payment details");
     expect(screen.getAllByText("1.276738080 SGD per USD")).toHaveLength(2);
     expect(api.reviewTransfer).toHaveBeenCalledTimes(1);
-    fireEvent.change(screen.getByPlaceholderText("Enter an amount"), { target: { value: "6" } });
+    fireEvent.change(await screen.findByPlaceholderText("Enter an amount"), { target: { value: "6" } });
     expect(screen.queryByText("1.276738080 SGD per USD")).not.toBeInTheDocument();
     expect(screen.queryByText("SGD 6.3836904 (estimate)")).not.toBeInTheDocument();
     expect(api.reviewTransfer).toHaveBeenCalledTimes(1);
@@ -136,7 +139,7 @@ describe("customer standard SGD transfer lifecycle", () => {
       return review;
     });
     mount(); await details();
-    await screen.findByText("Review did not return a saved payment. Refresh the saved payment status before continuing.");
+    await screen.findByText("The saved transfer does not match this payment instruction.");
     expect(readPaymentIdentity("12")?.transferId).toBeUndefined();
     expect(screen.getByRole("checkbox", { name: /I authorize/ })).toBeDisabled();
     expect(api.createTransfer).not.toHaveBeenCalled();
@@ -164,7 +167,8 @@ describe("customer standard SGD transfer lifecycle", () => {
     await waitFor(() => expect(within(review).getByRole("checkbox", { name: /I authorize/ })).toBeEnabled());
     fireEvent.click(within(review).getByRole("checkbox", { name: /I authorize/ }));
     fireEvent.click(within(review).getByRole("checkbox", { name: /purpose is truthful/ }));
-    expect(screen.queryByRole("button", { name: /Save Draft|Resume|Check saved payment|Refresh pricing|FX Lock/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Save Draft|Resume|Refresh pricing|FX Lock/i })).not.toBeInTheDocument();
+    expect(within(review).getByRole("button", { name: "Check saved payment" })).toBeEnabled();
     expect(api.requestSgdRecoveryReview).not.toHaveBeenCalled();
     expect(api.recoverSgdCapturedOutcome).not.toHaveBeenCalled();
     const submit = within(review).getByRole("button", { name: "Submit" });
@@ -227,7 +231,7 @@ describe("customer standard SGD transfer lifecycle", () => {
     mount(); await details(); await screen.findByText("Pricing unavailable");
     const original = readPaymentIdentity("12");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    fireEvent.change(screen.getByPlaceholderText("Enter an amount"), { target: { value: "10" } });
+    fireEvent.change(await screen.findByPlaceholderText("Enter an amount"), { target: { value: "10" } });
     fireEvent.click(screen.getByRole("button", { name: "Review payment" }));
     await screen.findByText(/Payment details or receiving account changed/);
     expect(readPaymentIdentity("12")).toEqual(original);
@@ -275,7 +279,7 @@ describe("customer standard SGD transfer lifecycle", () => {
       mount();
       await screen.findByRole("heading", { name: "Payment outcome needs review" });
       expect(screen.queryByRole("button", { name: /Cancel saved|Review saved|Submit|Approve/ })).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /^Cancel$/ })).toBeDisabled();
       const getCalls = api.getTransfer.mock.calls.length;
       const historyCalls = api.getTransfers.mock.calls.length;
       const beneficiaryCalls = api.getBeneficiary.mock.calls.length;
@@ -296,7 +300,7 @@ describe("customer standard SGD transfer lifecycle", () => {
       expect(transfer).toEqual(original);
 
       fireEvent.click(screen.getByRole("button", { name: /Synthetic SG payee/ }));
-      expect(screen.getByPlaceholderText("Enter an amount")).toHaveValue("");
+      expect(await screen.findByPlaceholderText("Enter an amount")).toHaveValue("");
       expect(screen.getByPlaceholderText("INV-2026-001, PO-12345")).toHaveValue("");
       expect(screen.queryByRole("region", { name: "SGD LOCAL payment review" })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Open saved payment" }));
@@ -410,6 +414,7 @@ describe("customer standard SGD transfer lifecycle", () => {
   it.each(["5", "10"])("retains HK SWIFT USD %s identity across an ambiguous retry", async (amount) => {
     const hk = { ...payee, country_code: "HK", currency: "USD", payout_method: "SWIFT", payout_admission: null };
     api.getBeneficiaries.mockResolvedValue([hk]); api.getBeneficiary.mockResolvedValue(hk);
+    api.resolveNiumPaymentFlow.mockResolvedValue({ ...paymentResolution(hk, "STANDARD"), balance_id: 1 });
     api.createTransfer.mockRejectedValueOnce(new ApiRequestError("Response lost", 0));
     mount(); await details(amount);
     const submit = await screen.findByRole("button", { name: "Submit" });

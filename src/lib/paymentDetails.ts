@@ -30,6 +30,7 @@ export interface PaymentDetails {
 export interface PaymentDetailsAdmin { customer_id: number; provider_name: string | null; financial_reconciled: boolean | null }
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+// eslint-disable-next-line no-control-regex -- Security validation rejects U+0000-U+001F and U+007F in retained payment text.
 const text = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 255 && !/[\x00-\x1f\x7f]/u.test(v);
 const nullableText = (v: unknown) => v === null || text(v);
 const decimal = (v: unknown): v is string => typeof v === "string" && v.length <= 128 && /^(0|[1-9]\d*)(\.\d+)?$/.test(v);

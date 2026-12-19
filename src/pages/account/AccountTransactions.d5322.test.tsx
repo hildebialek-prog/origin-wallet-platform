@@ -29,7 +29,7 @@ it("shows a confirmed payment immediately as authorized and inspects separate ac
   fireEvent.click(screen.getByRole("button", { name: "View transaction synthetic-payment" }));
   expect(await screen.findByText("Not posted")).toBeInTheDocument();
   expect(screen.getByText("Destination payout")).toBeInTheDocument();
-  expect(screen.getByText("100 HKD")).toBeInTheDocument(); expect(screen.getByText("APPROVED")).toBeInTheDocument();
+  expect(screen.getByText("100.00 HKD")).toBeInTheDocument(); expect(screen.getByText("APPROVED")).toBeInTheDocument();
   expect(api.getTransactionActivityDetail).toHaveBeenCalledWith({ userId: "12", token: "offline", id: payment.id });
   expect(screen.getByText(/Intermediary bank charges/)).toBeInTheDocument();
   const fee = screen.getByText("Transfer fee (actual)").parentElement;

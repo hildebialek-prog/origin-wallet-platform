@@ -7,6 +7,12 @@ const provider = { id: 10, code: "nium", name: "Nium", status: "active", support
 const transfer: Transfer = { id: 50, transfer_no: "SYNTHETIC-50", provider_id: 10, beneficiary_id: 9, transfer_type: "payout",
   source_currency: "USD", target_currency: "SGD", source_amount: "5", status: "draft" };
 describe("saved payment result presentation", () => {
+  it.each(["USD", "SGD"])("keeps submitted Standard %s pending Admin approval", (currency) => {
+    render(<ResultStep transfer={{ ...transfer, target_currency: currency, status: "approval_required" }} provider={provider}
+      submitting={false} onSubmitToProvider={vi.fn()} onNewPayment={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveTextContent(/Waiting for.*[Aa]dmin approval/);
+    expect(screen.queryByText("Payment completed")).not.toBeInTheDocument();
+  });
   it.each([
     ["draft", "Payment draft saved"], ["pending", "Payment processing"], ["submission_unknown", "Payment outcome needs review"],
     ["failed", "Payment failed"], ["cancelled", "Payment cancelled"], ["completed", "Payment completed"],

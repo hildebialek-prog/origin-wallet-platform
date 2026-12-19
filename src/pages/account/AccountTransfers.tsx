@@ -60,7 +60,7 @@ import {
 import { isVerifiedKycStatus, normalizeStatus } from "@/lib/status";
 import { SgdLocalAmountBreakdown } from "./SgdLocalAmountBreakdown";
 import SgdLocalReview from "./SgdLocalReview";
-import { reviewPayoutAmounts, sgdFinancialKey } from "./sgdFinancialTerms";
+import { sgdFinancialKey } from "./sgdFinancialTerms";
 import PaymentRecovery from "./PaymentRecovery";
 import { belongsToIdentity, canCancelPayment, canLeavePayment, claimPaymentIdentity, clearPaymentIdentity,
   isBlockedDraft, leaveBlockedDraftSession, paymentFingerprint, paymentPresentation, paymentUncertain, readPaymentIdentity, rememberPaymentTransfer,
@@ -80,15 +80,21 @@ import {
   validateTransferAmount,
 } from "./transferForm";
 
+import { paymentFlowMessage, resolvedPaymentAction, type PaymentPipeline } from "@/services/niumCustomerFlow";
+import { dynamicConfirmationOutcome } from "@/services/niumDynamicConfirmationOutcome";
+import { useNiumPaymentFlow } from "./useNiumPaymentFlow";
 import { isDynamicBeneficiaryCandidate, useDynamicPayment } from "./useDynamicPayment";
 import { dynamicReceivingAccountChoices, maskedDynamicAccount } from "./dynamicPaymentPresentation";
 import { DynamicActivity, DynamicDetails, DynamicRecovery, DynamicResult, DynamicReviewStep, DynamicSummary } from "./DynamicPaymentSteps";
 
-// Preserve Legacy replay admission; all valid Nium recipients can request a Dynamic options check.
+// Keep saved Standard replay admission; new Nium selections request backend resolution.
 const wizardBeneficiaryOption = (beneficiary: Beneficiary, provider?: ProviderSummary) => {
   const legacy = beneficiaryTransferOption(beneficiary, provider);
-  return legacy.selectable || !isDynamicBeneficiaryCandidate(beneficiary, provider) ? legacy
-    : { visible: true, selectable: true, reason: "Select this recipient to view transfer details." };
+  if (isNiumProvider(provider?.code) && provider?.status === "active" && provider.supports_transfers
+    && ["active", "approved", "verified"].includes(normalizeStatus(beneficiary.status))) {
+    return { visible: true, selectable: true, reason: "Check payment availability for this recipient." };
+  }
+  return legacy;
 };
 
 type WizardStep = "payee" | "details" | "review" | "result";
@@ -121,11 +127,14 @@ const canSync = (status?: string | null) =>
 const AccountTransfers = () => {
   const { user, token } = useAuth();
   const queryClient = useQueryClient();
+  const routing = useNiumPaymentFlow(String(user?.id ?? ""), token ?? "");
+  const clearRouting = routing.clear;
   const [form, setForm] = useState<TransferForm>(defaultForm);
   const [paymentFlow, setPaymentFlow] = useState<PaymentFlow>("legacy");
   const [step, setStep] = useState<WizardStep>("payee");
   const [search, setSearch] = useState("");
   const [formError, setFormError] = useState("");
+  const [requiredRecovery, setRequiredRecovery] = useState("");
   const [createdTransfer, setCreatedTransfer] = useState<Transfer | null>(null);
   const [confirmedSgdTerms, setConfirmedSgdTerms] = useState<{ key: string; amounts: NiumPayoutAmounts | null } | null>(null);
   const [sgdBusy, setSgdBusy] = useState(false);
@@ -138,6 +147,7 @@ const AccountTransfers = () => {
   const recoveryRunning = useRef(false);
   const preparing = useRef(false);
   const creating = useRef(false);
+  const recoveryResolutionKey = useRef("");
 
   const findSavedPayment = async (saved: PaymentIdentity): Promise<Transfer | null> => {
     const params = { userId: String(user!.id), token: token! };
@@ -162,6 +172,7 @@ const AccountTransfers = () => {
 
   useEffect(() => {
     let active = true;
+    setRequiredRecovery("");
     setPaymentFlow("legacy"); setIdentityReady(false); setIdentity(null); setCreatedTransfer(null); setConfirmedSgdTerms(null); setFormError(""); setForm(defaultForm); setStep("payee"); setPreviousBlockedTransfer(null);
     if (!user?.id || !token) return;
     void (async () => {
@@ -240,7 +251,9 @@ const AccountTransfers = () => {
   const providerBalances = balances.filter((balance) => String(balance.provider_id) === form.providerId);
   const balanceCurrencies = Array.from(new Set(providerBalances.map((balance) => balance.currency))).sort();
   const sourceCurrencies = isNiumProvider(selectedProvider?.code) ? ["USD"] : balanceCurrencies.length ? balanceCurrencies : currencyOptions;
-  const selectedBalance = providerBalances.find((balance) => balance.currency === form.sourceCurrency);
+  const selectedBalance = providerBalances.find((balance) => balance.currency === form.sourceCurrency
+    && (balance.user_id === undefined || String(balance.user_id) === String(user?.id))
+    && (!isNiumProvider(selectedProvider?.code) || !routing.result?.balance_id || balance.id === routing.result.balance_id));
   const effectiveSourceAmount = toNumber(form.sourceAmount);
   const niumPurposeCodesEnabled = paymentFlow === "legacy" && !!user?.id && !!token && shouldFetchNiumPurposeCodes(selectedProvider?.code);
   const purposeCodesQuery = useQuery({
@@ -257,15 +270,29 @@ const AccountTransfers = () => {
   const selectedPurpose = purposeOptions.find((purpose) => purpose.code === form.purposeCode);
   const verifiedForTransfers = isVerifiedKycStatus(user?.kycStatus);
   const dynamic = useDynamicPayment(paymentFlow === "dynamic" ? selectedBeneficiary : null,
-    verifiedForTransfers && identityReady && !identity, balances);
+    verifiedForTransfers && identityReady && !identity && !requiredRecovery && !routing.loading
+      && !!routing.result && routing.result.beneficiary_id === selectedBeneficiary?.id && resolvedPaymentAction(routing.result, String(user?.id)) === "dynamic", balances, routing.result?.pipeline === "DYNAMIC_VERIFIED" ? routing.result : undefined);
   const dynamicReceivingAccounts = dynamicReceivingAccountChoices(
     beneficiaries.filter((beneficiary) => isDynamicBeneficiaryCandidate(beneficiary, providerById.get(beneficiary.provider_id))),
     selectedBeneficiary, dynamic.options);
 
   useEffect(() => {
+    const request = dynamic.saved?.request;
+    if (!request || dynamic.saved?.id || dynamic.busy || !user?.id || !token) return;
+    const key = `${user.id}:${token}:${request.client_reference}`;
+    if (recoveryResolutionKey.current === key) return;
+    recoveryResolutionKey.current = key;
+    // Ambiguous confirmations use their retained identity. Resolution can only direct GET recovery.
+    void routing.resolve(request.beneficiary_id, "AUTO", { client_reference: request.client_reference }).then((result) => {
+      if (result && resolvedPaymentAction(result, String(user.id)) === "outcome") setRequiredRecovery(request.client_reference);
+    }).catch(() => { /* The existing saved-request fence and GET recovery remain active. */ });
+  }, [dynamic.saved, dynamic.busy, user?.id, token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
     if (dynamic.saved) { setPaymentFlow("dynamic"); setStep("result"); }
     else if (paymentFlow === "dynamic" && step === "result") {
       if (dynamic.definitiveRejection) {
+        setRequiredRecovery(""); clearRouting();
         const beneficiary = beneficiaryById.get(dynamic.rejectedBeneficiaryId);
         if (beneficiary && isDynamicBeneficiaryCandidate(beneficiary, providerById.get(beneficiary.provider_id))) {
           setForm({ ...defaultForm, providerId: String(beneficiary.provider_id), beneficiaryId: String(beneficiary.id),
@@ -276,10 +303,11 @@ const AccountTransfers = () => {
       else { setForm(defaultForm); setPaymentFlow("legacy"); setStep("payee"); }
     }
   }, [dynamic.saved, dynamic.quote, dynamic.definitiveRejection, dynamic.rejectedBeneficiaryId, paymentFlow, step,
-    beneficiaryById, providerById, beneficiariesQuery.isLoading, providersQuery.isLoading]);
+    beneficiaryById, providerById, beneficiariesQuery.isLoading, providersQuery.isLoading, clearRouting]);
 
   useEffect(() => {
     if (dynamic.transfer) {
+      setRequiredRecovery("");
       void queryClient.invalidateQueries({ queryKey: ["money-transfers", user?.id] });
       void queryClient.invalidateQueries({ queryKey: ["money-transactions", user?.id] });
       void queryClient.invalidateQueries({ queryKey: ["money-balances", user?.id] });
@@ -357,44 +385,67 @@ const AccountTransfers = () => {
     setPaymentFlow("dynamic"); setFormError(""); setStep("details");
   };
 
-  const pickBeneficiary = (beneficiary: Beneficiary) => {
+  const recoverResolvedOutcome = async (reference: string) => {
+    try { await dynamicConfirmationOutcome({ userId: String(user?.id), token: token! }, reference); }
+    catch { /* Keep the original reference fenced; committed-status lookup remains read-only. */ }
+    await dynamic.lookupReference(reference);
+  };
+
+  const pickBeneficiary = async (beneficiary: Beneficiary, pipeline: PaymentPipeline = "AUTO") => {
+    if (requiredRecovery) { setFormError("Resolve the previous confirmation using its original reference before starting another payment."); return; }
     if (!dynamic.ready || dynamic.saved) { setFormError("Resolve the saved Dynamic payment before starting another instruction."); return; }
     if (!identityReady || sessionActionBusy || preparing.current || creating.current || dynamic.busy) return;
-    // A retained Legacy attempt may only replay its own beneficiary and instruction.
     if ((createdTransfer && !identity) || (identity && (identity.providerId !== beneficiary.provider_id || identity.beneficiaryId !== beneficiary.id))) {
       setFormError("Resolve the saved payment before starting another instruction."); return;
     }
-    const providerId = String(beneficiary.provider_id);
     const provider = providerById.get(beneficiary.provider_id);
     if (!wizardBeneficiaryOption(beneficiary, provider).selectable) return;
-    if (isDynamicBeneficiaryCandidate(beneficiary, provider) && !identity) {
-      selectDynamicBeneficiary(beneficiary); return;
+    dynamic.invalidate(); setConfirmedSgdTerms(null); setFormError("");
+    if (isNiumProvider(provider?.code) && !identity) {
+      // Clear the previous executable UI while this read-only resolution is outstanding.
+      setPaymentFlow("legacy"); setForm(defaultForm); setStep("payee");
+      try {
+        const result = await routing.resolve(beneficiary.id, pipeline);
+        if (!result) return;
+        if (result.provider_id !== beneficiary.provider_id || result.destination_currency !== beneficiary.currency
+          || result.destination_country !== (beneficiary.bank_country_code || beneficiary.country_code)
+          || result.payout_method !== beneficiary.payout_method) throw new Error("Payment details changed. Refresh the beneficiary list.");
+        const action = resolvedPaymentAction(result, String(user!.id));
+        if (action === "dynamic") { selectDynamicBeneficiary(beneficiary); return; }
+        if (action === "transfer") {
+          const current = await getTransfer({ userId: String(user!.id), token: token!, transferId: result.transfer_id! });
+          if (!routing.isCurrent(result)) return;
+          setCreatedTransfer(current); setStep("result"); return;
+        }
+        if (action === "outcome") {
+          setRequiredRecovery(result.endpoints.confirmation_outcome.query!.client_reference);
+          await recoverResolvedOutcome(result.endpoints.confirmation_outcome.query!.client_reference);
+          return;
+        }
+        if (action !== "standard" && action !== "sgd") {
+          setFormError(paymentFlowMessage(result));
+          return;
+        }
+      } catch {
+        setFormError("Payment availability could not be verified. Please retry before continuing."); return;
+      }
+    } else routing.clear();
+    if (!beneficiaryTransferOption(beneficiary, provider).selectable) {
+      setFormError("This beneficiary is unavailable for Standard payments."); return;
     }
-    if (!beneficiaryTransferOption(beneficiary, provider).selectable) return;
-    dynamic.invalidate();
     setPaymentFlow("legacy");
-    const nextBalance = balances.find(
-      (balance) => String(balance.provider_id) === providerId && (!isNiumProvider(provider?.code) || balance.currency === "USD"),
-    );
-    setForm({
-      ...form,
-      providerId,
-      beneficiaryId: String(beneficiary.id),
-      sourceCurrency: nextBalance?.currency ?? form.sourceCurrency,
-      targetCurrency: beneficiary.currency,
-      sourceAmount: form.sourceAmount,
-      purposeCode: isNiumProvider(provider?.code) ? "" : purposeOptionsForProvider(provider?.code)[0]?.code ?? "",
-    });
-    setFormError("");
+    const nextBalance = balances.find((balance) => balance.provider_id === beneficiary.provider_id && (!isNiumProvider(provider?.code) || balance.currency === "USD"));
+    setForm({ ...defaultForm, providerId: String(beneficiary.provider_id), beneficiaryId: String(beneficiary.id),
+      sourceCurrency: nextBalance?.currency ?? "USD", targetCurrency: beneficiary.currency,
+      ...(identity ? { sourceAmount: form.sourceAmount, purposeCode: form.purposeCode, referenceText: form.referenceText } : {}),
+      ...(!isNiumProvider(provider?.code) ? { purposeCode: purposeOptionsForProvider(provider?.code)[0]?.code ?? "" } : {}) });
     setStep("details");
   };
 
   const switchDynamicReceivingAccount = (id: number) => {
-    if (paymentFlow !== "dynamic" || dynamic.receivingAccountLocked || !identityReady || identity || createdTransfer
-      || dynamic.saved || sessionActionBusy || preparing.current || creating.current) return;
+    if (dynamic.receivingAccountLocked || !identityReady || identity || createdTransfer || dynamic.saved || sessionActionBusy) return;
     const beneficiary = dynamicReceivingAccounts.find((account) => account.id === id);
-    if (!beneficiary || beneficiary.id === selectedBeneficiary?.id) return;
-    selectDynamicBeneficiary(beneficiary);
+    if (beneficiary && beneficiary.id !== selectedBeneficiary?.id) void pickBeneficiary(beneficiary);
   };
 
   const updateSourceCurrency = (currency: string) => setForm({ ...form, sourceCurrency: currency });
@@ -403,6 +454,10 @@ const AccountTransfers = () => {
     if (paymentFlow === "dynamic") return "Use the Dynamic quote and confirmation steps for this instruction.";
     if (!dynamic.ready || dynamic.saved) return "Resolve the saved Dynamic payment before starting another instruction.";
     if (!verifiedForTransfers) return "KYC/KYB must be approved before creating transfers.";
+    if (requiredRecovery) return "Resolve the previous confirmation before starting another payment.";
+    if (routing.loading) return "Checking payment availability. Please wait.";
+    if (isNiumProvider(selectedProvider?.code) && !identity && (routing.result?.beneficiary_id !== selectedBeneficiary?.id
+      || !["standard", "sgd"].includes(resolvedPaymentAction(routing.result, String(user?.id))))) return "Verify payment availability before continuing.";
     if (!selectedProvider) return "Transfer rail is not available yet.";
     if (!selectedBeneficiary) return "Select a beneficiary before continuing.";
     const amountValidation = validateTransferAmount(form.sourceAmount);
@@ -635,13 +690,7 @@ const AccountTransfers = () => {
   const changePaymentMethod = (next: PaymentFlow) => {
     if (next === paymentFlow || !selectedBeneficiary || !identityReady || !dynamic.ready
       || identity || dynamic.saved || dynamic.busy || sessionActionBusy || preparing.current || creating.current) return;
-    if (next === "legacy" && !legacyEligibility?.selectable) return;
-    if (next === "legacy" && isNiumProvider(selectedProvider?.code)) return;
-    if (next === "dynamic" && !isDynamicBeneficiaryCandidate(selectedBeneficiary, selectedProvider ?? undefined)) return;
-    dynamic.invalidate();
-    setConfirmedSgdTerms(null);
-    setForm((current) => ({ ...current, sourceAmount: "", purposeCode: "", referenceText: "" }));
-    setFormError(""); setPaymentFlow(next); setStep("details");
+    void pickBeneficiary(selectedBeneficiary, next === "dynamic" ? "DYNAMIC_VERIFIED" : "STANDARD");
   };
   const startNewTransfer = async () => {
     if (!user?.id || !identityReady || !createdTransfer || !isBlockedDraft(createdTransfer)
@@ -730,6 +779,12 @@ const AccountTransfers = () => {
 
                 {dynamic.error && <div role="alert" className="mb-6 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">{dynamic.error}</div>}
 
+                {requiredRecovery && <div role="alert" className="mb-4 space-y-2">
+                  <p>The outcome of your previous confirmation is unknown. Check its original reference before sending again.</p>
+                  <Button variant="outline" disabled={dynamic.recovering} onClick={() => void recoverResolvedOutcome(requiredRecovery)}>Check confirmation outcome</Button>
+                </div>}
+                {paymentFlow === "dynamic" && step === "details" && !routing.result && selectedBeneficiary && <Button variant="outline" onClick={() => void pickBeneficiary(selectedBeneficiary)}>Check payment availability</Button>}
+                {routing.loading && <p role="status" className="mb-4 text-sm text-muted-foreground">Checking payment availability…</p>}
                 {step === "payee" && dynamic.definitiveRejection && <p role="status">{dynamic.definitiveRejection}</p>}
                 {step === "payee" && (
                   <PayeeStep
@@ -742,12 +797,11 @@ const AccountTransfers = () => {
                   />
                 )}
 
-                {paymentFlow !== "dynamic" && (step === "details" || step === "review") && selectedBeneficiary
+                {(step === "details" || step === "review") && selectedBeneficiary
                   && isDynamicBeneficiaryCandidate(selectedBeneficiary, selectedProvider ?? undefined)
                   && <PaymentMethodChoice value={paymentFlow} onChange={changePaymentMethod}
-                    legacyLabel={paymentFlow === "legacy" && identity
-                      ? `Existing ${selectedBeneficiary.currency} ${selectedBeneficiary.payout_method ?? ""} payment` : null}
-                    disabled={!identityReady || !dynamic.ready || !!identity || !!dynamic.saved || dynamic.busy || sessionActionBusy}
+                    legacyLabel={legacyEligibility?.selectable ? `Standard ${selectedBeneficiary.currency} ${selectedBeneficiary.payout_method ?? ""} payment` : null}
+                    disabled={routing.loading || !identityReady || !dynamic.ready || !!identity || !!dynamic.saved || dynamic.busy || sessionActionBusy}
                     lockedReason={identity || dynamic.saved ? "Resolve the saved payment before changing payment methods." : undefined} />}
 
                 {paymentFlow === "dynamic" && step !== "payee" && <>
@@ -808,9 +862,6 @@ const AccountTransfers = () => {
                       preparationReference={identity.clientReference} preparationId={identity.preparationId}
                       transferId={identity.transferId} accountIdentity={identity.fingerprint} referenceText={form.referenceText}
                       verifyIdentity={verifyIdentity} onPrepared={saveTransfer}
-                      onTermsConfirmed={(review) => setConfirmedSgdTerms({
-                        key: sgdFinancialKey(form, selectedBeneficiary), amounts: reviewPayoutAmounts(review),
-                      })}
                       onRecovery={(transfer) => { try { showSavedTransfer(transfer); } catch (failure) { setFormError(String(failure)); } }}
                       onInspect={() => { void inspectSavedPayment().catch((failure) => setFormError(String(failure))); }}
                       validationError={confirmedSgdTerms && confirmedSgdTerms.key !== sgdFinancialKey(form, selectedBeneficiary)
@@ -954,6 +1005,7 @@ export const PayeeStep = ({
         <Link to="/account/beneficiaries" className="normal-case tracking-normal text-[#15803d] transition-colors hover:text-[#15803d] hover:underline">
           Manage beneficiaries
         </Link>
+        <Link to="/account/beneficiaries?dynamic=1" className="normal-case tracking-normal text-[#15803d] hover:underline">Add Dynamic beneficiary</Link>
       </div>
 
       {beneficiaries.length > 0 ? (
@@ -1008,7 +1060,7 @@ export const PayeeStep = ({
             Select an available recipient to check payment terms and supported currencies.
           </p>
           <Button asChild className="mt-5 h-11 rounded-full bg-[#15803d] px-6 text-white hover:bg-[#166534]">
-            <Link to="/account/beneficiaries">Add beneficiary</Link>
+            <Link to="/account/beneficiaries?dynamic=1">Add beneficiary</Link>
           </Button>
         </div>
       )}
