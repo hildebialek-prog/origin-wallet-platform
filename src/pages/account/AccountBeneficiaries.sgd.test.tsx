@@ -5,6 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { ApiRequestError } from "@/services/apiClient";
 import { swiftRequirements } from "@/test/beneficiaryFixtures";
 import AccountBeneficiaries from "./AccountBeneficiaries";
+import { beneficiaryDiscoveryFromFixtures } from "@/test/beneficiaryDiscoveryFixtures";
+
+vi.mock("@/services/niumCustomerFlow", () => ({ getDynamicBeneficiaryOptions: vi.fn((auth, selection) =>
+  beneficiaryDiscoveryFromFixtures(auth, selection, mocks.methods, mocks.requirements)) }));
 
 const mocks = vi.hoisted(() => ({ methods: vi.fn(), requirements: vi.fn(), list: vi.fn(), create: vi.fn(), update: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "9" }, token: "test-token" }) }));
@@ -24,16 +28,18 @@ const select = async (label: string, option: string) => {
   fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
   fireEvent.keyDown(await screen.findByRole("option", { name: option }), { key: "Enter" });
 };
-const openBank = async () => {
+const openBank = async (chooseMethod = true) => {
   renderPage();
   await waitFor(() => expect(screen.queryByText("Beneficiary rail is not ready yet.")).not.toBeInTheDocument());
   fireEvent.click(screen.getAllByRole("button", { name: "Add beneficiary" })[0]);
   change(/Vendor's name/, "Fixture Person");
-  await select("Beneficiary country", "SG - Singapore");
+  change(/^Beneficiary country$/, "SG");
   await select("Vendor legal type", "Individual");
   fireEvent.click(screen.getByRole("button", { name: "Continue to add accounts" }));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await select("Bank country", "SG - Singapore");
   await select("Currency", "SGD");
+  if (chooseMethod) await select("Payout method", "Local bank transfer");
 };
 
 describe("SGD Local beneficiary create and registered edit", () => {
@@ -91,14 +97,14 @@ describe("SGD Local beneficiary create and registered edit", () => {
 
   it("waits for authoritative method discovery before any requirements request", async () => {
     mocks.methods.mockImplementation(() => new Promise(() => {}));
-    await openBank();
-    expect(screen.getByText(/Loading supported beneficiary requirements/)).toBeVisible();
+    await openBank(false);
+    expect(screen.getByText(/Loading supported destinations and requirements/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Continue to review" })).toBeDisabled();
     expect(mocks.requirements).not.toHaveBeenCalled();
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  it("prefers verified LOCAL for a new SG/SGD Individual even when both bank methods are supported", async () => {
+  it("uses explicitly selected LOCAL from discovery when both bank methods are supported", async () => {
     mocks.methods.mockImplementation(async (params) => ({ provider_id: Number(params.providerId), beneficiary_type: params.beneficiaryType,
       country_code: params.countryCode, currency: params.currency, payout_methods: ["SWIFT", "LOCAL"] }));
     await openBank();
@@ -124,7 +130,7 @@ describe("SGD Local beneficiary create and registered edit", () => {
   it("rejects discovery metadata for a different currency instead of guessing a method", async () => {
     mocks.methods.mockImplementation(async (params) => ({ provider_id: Number(params.providerId), beneficiary_type: params.beneficiaryType,
       country_code: params.countryCode, currency: "EUR", payout_methods: ["LOCAL"] }));
-    await openBank();
+    await openBank(false);
     expect(await screen.findByText(/Beneficiary requirements are unavailable/)).toBeVisible();
     expect(mocks.requirements).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Continue to review" })).toBeDisabled();
@@ -139,15 +145,16 @@ describe("SGD Local beneficiary create and registered edit", () => {
       return { provider_id: Number(params.providerId), beneficiary_type: params.beneficiaryType,
         country_code: params.countryCode, currency: params.currency, payout_methods: params.currency === "SGD" ? ["LOCAL"] : ["SWIFT"] };
     });
-    await openBank();
+    await openBank(false);
     expect(await screen.findByText(/Supported payout methods could not be verified/)).toBeVisible();
     change(/^Account number/, "123456789");
     expect(screen.getByRole("button", { name: "Continue to review" })).toBeDisabled();
     expect(mocks.requirements.mock.calls.some(([params]) => params.currency === "SGD")).toBe(false);
     unavailable = false;
-    fireEvent.click(screen.getByRole("button", { name: "Retry requirements" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh supported destinations" }));
+    await select("Payout method", "Local bank transfer");
     await screen.findByLabelText(/^SWIFT \/ BIC/);
-    expect(screen.getByLabelText(/^Account number/)).toHaveValue("123456789");
+    expect(screen.getByLabelText(/^Account number/)).toHaveValue("");
     expect(screen.getByRole("combobox", { name: "Payout method" })).toHaveTextContent("Local bank transfer");
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();

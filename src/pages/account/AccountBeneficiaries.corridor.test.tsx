@@ -5,6 +5,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { swiftRequirements } from "@/test/beneficiaryFixtures";
 import { ApiRequestError } from "@/services/apiClient";
 import AccountBeneficiaries from "./AccountBeneficiaries";
+import { beneficiaryDiscoveryFromFixtures } from "@/test/beneficiaryDiscoveryFixtures";
+
+vi.mock("@/services/niumCustomerFlow", () => ({ getDynamicBeneficiaryOptions: vi.fn((auth, selection) =>
+  beneficiaryDiscoveryFromFixtures(auth, selection, mocks.methods, mocks.requirements)) }));
 
 const mocks = vi.hoisted(() => ({ methods: vi.fn(), requirements: vi.fn(), create: vi.fn(), providerCode: "nium" }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "9" }, token: "test-token" }) }));
@@ -25,8 +29,16 @@ const openBank = async () => {
   await waitFor(() => expect(screen.queryByText("Beneficiary rail is not ready yet.")).not.toBeInTheDocument());
   fireEvent.click(screen.getAllByRole("button", { name: "Add beneficiary" })[0]);
   change(/Vendor's name/, " Vendor ");
+  change(/^Beneficiary country$/, "HK");
   fireEvent.click(screen.getByRole("button", { name: "Continue to add accounts" }));
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  const select = async (label: string, option: string) => {
+    fireEvent.keyDown(screen.getByRole("combobox", { name: label }), { key: "ArrowDown" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: option }), { key: "Enter" });
+  };
+  await select("Bank country", "HK - Hong Kong");
+  await select("Currency", "USD");
+  await select("Payout method", "SWIFT");
 };
 const fillBank = () => {
   change(/^Bank name/, " Bank ");
@@ -90,7 +102,7 @@ describe("corridor-aware beneficiary wizard", () => {
     fillBank();
     expect(screen.getByRole("button", { name: "Continue to review" })).toBeDisabled();
     expect(mocks.create).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Retry requirements" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh supported destinations" }));
     await screen.findByLabelText(/^SWIFT \/ BIC/);
     expect(screen.getByLabelText(/^Account number/)).toHaveValue(" 123456789 ");
     expect(screen.getByRole("button", { name: "Continue to review" })).toBeEnabled();
@@ -100,7 +112,7 @@ describe("corridor-aware beneficiary wizard", () => {
     let resolve: (value: typeof swiftRequirements) => void;
     mocks.requirements.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     await openBank();
-    expect(screen.getByText(/Loading supported beneficiary requirements/)).toBeVisible();
+    expect(screen.getByText(/Loading supported destinations and requirements/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Continue to review" })).toBeDisabled();
     await waitFor(() => expect(mocks.requirements).toHaveBeenCalled());
     resolve!(swiftRequirements);
@@ -172,7 +184,7 @@ describe("corridor-aware beneficiary wizard", () => {
     expect(input).toHaveAccessibleDescription("Use the bank's current SWIFT code.");
   });
 
-  it("reloads requirements and clears routing when the payment method changes, retaining account details", async () => {
+  it("reloads requirements and clears incompatible bank details when the payment method changes", async () => {
     mocks.methods.mockImplementation(async (params) => ({
       provider_id: Number(params.providerId), beneficiary_type: params.beneficiaryType,
       country_code: params.countryCode, currency: params.currency, payout_methods: ["SWIFT", "LOCAL"],
@@ -189,8 +201,8 @@ describe("corridor-aware beneficiary wizard", () => {
     const routing = await screen.findByLabelText(/^IFSC code/);
     expect(routing).toHaveValue("");
     expect(screen.queryByLabelText(/^SWIFT \/ BIC/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText(/^Account number/)).toHaveValue(" 123456789 ");
-    expect(screen.getByLabelText(/^Bank name/)).toHaveValue(" Bank ");
+    expect(screen.getByLabelText(/^Account number/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Bank name/)).toHaveValue("");
     expect(mocks.requirements).toHaveBeenLastCalledWith(expect.objectContaining({ payoutMethod: "LOCAL" }));
   });
 

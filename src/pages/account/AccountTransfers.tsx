@@ -1000,12 +1000,12 @@ export const PayeeStep = ({
     </div>
 
     <div className="space-y-3">
-      <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-[0.16em] text-[#62708a]">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-semibold uppercase tracking-[0.16em] text-[#62708a]">
         <span>All recipients</span>
         <Link to="/account/beneficiaries" className="normal-case tracking-normal text-[#15803d] transition-colors hover:text-[#15803d] hover:underline">
           Manage beneficiaries
         </Link>
-        <Link to="/account/beneficiaries?dynamic=1" className="normal-case tracking-normal text-[#15803d] hover:underline">Add Dynamic beneficiary</Link>
+        <Link to="/account/beneficiaries?create=1" className="normal-case tracking-normal text-[#15803d] hover:underline">Add beneficiary</Link>
       </div>
 
       {beneficiaries.length > 0 ? (
@@ -1060,7 +1060,7 @@ export const PayeeStep = ({
             Select an available recipient to check payment terms and supported currencies.
           </p>
           <Button asChild className="mt-5 h-11 rounded-full bg-[#15803d] px-6 text-white hover:bg-[#166534]">
-            <Link to="/account/beneficiaries?dynamic=1">Add beneficiary</Link>
+            <Link to="/account/beneficiaries?create=1">Add beneficiary</Link>
           </Button>
         </div>
       )}

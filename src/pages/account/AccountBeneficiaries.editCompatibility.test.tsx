@@ -5,8 +5,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Beneficiary } from "@/services/moneyMovementService";
 import { swiftRequirements } from "@/test/beneficiaryFixtures";
 import AccountBeneficiaries from "./AccountBeneficiaries";
+import { beneficiaryDiscoveryFromFixtures } from "@/test/beneficiaryDiscoveryFixtures";
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), requirements: vi.fn() }));
+vi.mock("@/services/niumCustomerFlow", () => ({ getDynamicBeneficiaryOptions: vi.fn((auth, selection) =>
+  beneficiaryDiscoveryFromFixtures(auth, selection, mocks.methods, mocks.requirements)) }));
+
+const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), update: vi.fn(), methods: vi.fn(), requirements: vi.fn() }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "9" }, token: "test-token" }) }));
 vi.mock("@/services/fxOrderService", () => ({ getProviders: vi.fn(async () => ({ data: [
   { id: 7, code: "nium", name: "Nium", status: "active", supports_beneficiaries: true },
@@ -14,10 +18,7 @@ vi.mock("@/services/fxOrderService", () => ({ getProviders: vi.fn(async () => ({
 vi.mock("@/services/moneyMovementService", () => ({
   getBeneficiaries: mocks.list, createBeneficiary: mocks.create, updateBeneficiary: mocks.update,
   deleteBeneficiary: vi.fn(), getBeneficiaryRequirements: mocks.requirements,
-  getBeneficiaryPayoutMethods: vi.fn(async (params) => ({ provider_id: Number(params.providerId),
-    beneficiary_type: params.beneficiaryType, country_code: params.countryCode, currency: params.currency,
-    payout_methods: params.countryCode === "SG" ? ["LOCAL"] : ["SWIFT"],
-  })),
+  getBeneficiaryPayoutMethods: mocks.methods,
 }));
 
 const clients: QueryClient[] = [];
@@ -53,6 +54,9 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     mocks.list.mockReset().mockResolvedValue([]);
     mocks.create.mockReset();
     mocks.update.mockReset();
+    mocks.methods.mockReset().mockImplementation(async (params) => ({ provider_id: Number(params.providerId),
+      beneficiary_type: params.beneficiaryType, country_code: params.countryCode, bank_country_code: params.bankCountryCode,
+      currency: params.currency, payout_methods: params.countryCode === "SG" ? ["LOCAL"] : ["SWIFT"] }));
     mocks.requirements.mockReset().mockImplementation(async (params) => ({
       ...swiftRequirements, dimensions: { destinationCountry: params.countryCode, destinationCurrency: params.currency,
         payoutMethod: params.payoutMethod, beneficiaryAccountType: params.beneficiaryType === "business" ? "CORPORATE" : "INDIVIDUAL", customerType: "CORPORATE" },
@@ -90,14 +94,16 @@ describe("safe beneficiary create, open, edit, save and reopen", () => {
     change(/Vendor's name/, "Fixture Recipient");
     change(/Email \(optional\)/, "original@example.test");
     fireEvent.change(screen.getByPlaceholderText("Vendor's phone"), { target: { value: "12345678" } });
+    change(/^Beneficiary country$/, country);
     if (country === "SG") {
-      await select("Beneficiary country", "SG - Singapore");
       await select("Vendor legal type", "Individual");
     }
-    // Enter the bank step before currency discovery is complete for a new SG beneficiary.
+    // All creates use the discovered destination, currency and method.
     fireEvent.click(screen.getByRole("button", { name: "Continue to add accounts" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    if (currency === "SGD") await select("Currency", "SGD");
+    await select("Bank country", country === "SG" ? "SG - Singapore" : "HK - Hong Kong");
+    await select("Currency", currency);
+    await select("Payout method", method === "LOCAL" ? "Local bank transfer" : "SWIFT");
     await screen.findByLabelText(/^SWIFT \/ BIC/);
     fireEvent.change(screen.getByRole("combobox", { name: /Bank Account Type/ }), { target: { value: "Current" } });
     change(/^Bank name/, "Fixture Bank");

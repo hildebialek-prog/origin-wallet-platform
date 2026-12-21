@@ -26,6 +26,21 @@ describe("BF37.05 resolver response lifetime", () => {
     await act(async () => { complete(paymentResolution()); expect(await pending).toBeNull(); });
     expect(result.current.result).toBeNull();
   });
+  it("does not attach a late unresolved JPY response to a newly selected EUR beneficiary", async () => {
+    let complete: (value: PaymentFlowResolution) => void;
+    const jpy = { ...paymentBeneficiary, id: 25, country_code: "HK", bank_country_code: "HK", currency: "JPY", payout_method: "SWIFT" };
+    const eur = { ...jpy, id: 26, currency: "EUR" };
+    const refusal = { ...paymentResolution(jpy), readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["dynamic_wallet_has_unresolved_payout"] };
+    const success = paymentResolution(eur);
+    resolveFlow.mockReset().mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; })).mockResolvedValueOnce(success);
+    const { result } = renderHook(() => useNiumPaymentFlow("12", "token"));
+    let old: Promise<PaymentFlowResolution>;
+    act(() => { old = result.current.resolve(25); });
+    await act(async () => { await result.current.resolve(26); });
+    await act(async () => { complete(refusal); expect(await old).toBeNull(); });
+    expect(result.current.result).toBe(success);
+    expect(resolveFlow.mock.calls[0][2].aborted).toBe(true);
+  });
   it("returns safe customer copy and no fallback when the provider lookup fails", async () => {
     resolveFlow.mockReset().mockRejectedValue(new Error("private evidence"));
     const { result } = renderHook(() => useNiumPaymentFlow("12", "token"));

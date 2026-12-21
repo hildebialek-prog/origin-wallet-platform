@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { requestApi } from "./apiClient";
-import { getDynamicBeneficiaryOptions, resolvedPaymentAction, resolveNiumPaymentFlow } from "./niumCustomerFlow";
+import { getDynamicBeneficiaryOptions, paymentFlowMessage, resolvedPaymentAction, resolveNiumPaymentFlow } from "./niumCustomerFlow";
 import { paymentBeneficiary, paymentResolution, standardSwiftBeneficiary } from "@/test/niumCustomerFlowFixtures";
 
 vi.mock("./apiClient", () => ({ requestApi: vi.fn() }));
@@ -41,6 +41,21 @@ describe("BF37.05 customer contracts", () => {
   });
   it("blocks unsupported/admission failures without a Standard fallback", () => {
     expect(resolvedPaymentAction({ ...paymentResolution(), readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["dynamic_payment_admission_unavailable"] }, "12")).toBe("unavailable");
+  });
+  it.each(["JPY", "EUR", "AUD"])("routes USD → %s SWIFT as Verified v3 while authorization remains unevaluated", async (currency) => {
+    const payee = { ...paymentBeneficiary, id: 25, country_code: "HK", bank_country_code: "HK", currency, payout_method: "SWIFT" };
+    call.mockResolvedValue(paymentResolution(payee));
+    const resolution = await resolveNiumPaymentFlow(auth, { beneficiary_id: 25 });
+    expect(resolution.contract_version_required).toBe("nium-dynamic-verified-payment-v3");
+    expect(resolution.payment_authorized).toBe(false); expect(resolution.financial_authority).toBe("NOT_EVALUATED");
+    expect(resolvedPaymentAction(resolution, "12")).toBe("dynamic");
+    expect(call).toHaveBeenCalledWith(expect.stringContaining("pipeline=AUTO&beneficiary_id=25"), { token: auth.token, signal: undefined });
+  });
+  it("renders the unresolved warning only from the resolver reason, and never bypasses its refusal", () => {
+    const value = { ...paymentResolution(), readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["dynamic_wallet_has_unresolved_payout"] };
+    expect(paymentFlowMessage(value)).toBe("A previous payment still needs review. Check its original reference before sending another payment.");
+    expect(resolvedPaymentAction(value, "12")).toBe("unavailable");
+    expect(resolvedPaymentAction(paymentResolution(), "12")).toBe("dynamic");
   });
   it("does not send credentials to changed endpoint URLs or a different owner", () => {
     const value = paymentResolution(); value.endpoints.confirm.url = "https://other.invalid/confirm";

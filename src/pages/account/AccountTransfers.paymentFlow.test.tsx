@@ -62,6 +62,34 @@ describe("BF37.05 unified Move funds entry", () => {
     await waitFor(() => expect(api.dynamicOptions).toHaveBeenCalledWith({ userId: "12", token: "customer-token" }, 4));
     expect(api.createTransfer).not.toHaveBeenCalled();
   });
+  it.each(["JPY", "EUR", "AUD"])("opens Payment details for USD → %s SWIFT without treating read-only flags as rejection", async (currency) => {
+    const payee = { ...paymentBeneficiary, id: 25, country_code: "HK", bank_country_code: "HK", currency, payout_method: "SWIFT" };
+    const response = paymentResolution(payee);
+    api.getBeneficiaries.mockResolvedValue([payee]); call.mockResolvedValue(response);
+    api.dynamicOptions.mockResolvedValue({ beneficiary: payee, reason_codes: [], verified_preparation: {
+      ...verifiedInput, beneficiary_id: 25, destination_country: "HK", destination_currency: currency, payout_rail: "SWIFT",
+      source_currency: "USD", contract_version: "nium-dynamic-verified-payment-v3", status: "PREPARATION_ONLY",
+      confirmable: false, input_max_scale: 8, supported_amount_modes: ["SOURCE_AMOUNT", "DESTINATION_AMOUNT"] } });
+    // Another customer's persisted recovery must not bind this customer's selection.
+    sessionStorage.setItem("origin-dynamic-payment:13", JSON.stringify({ request: { client_reference: "DYN-other-owner" } }));
+    mount(); await select();
+    await waitFor(() => expect(screen.getByLabelText("You send")).toBeEnabled());
+    expect(screen.getByLabelText("Payout amount in " + currency)).toBeVisible();
+    expect(response.payment_authorized).toBe(false); expect(response.execution_ready).toBe(false);
+    expect(call.mock.calls[0][0]).toContain("pipeline=AUTO&beneficiary_id=25");
+    expect(call.mock.calls.every(([, options]) => options.method !== "POST")).toBe(true);
+    expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+  });
+  it("keeps a genuine unresolved-wallet refusal on Choose payee without a fallback or submission", async () => {
+    const payee = { ...paymentBeneficiary, id: 25, country_code: "HK", bank_country_code: "HK", currency: "JPY", payout_method: "SWIFT" };
+    api.getBeneficiaries.mockResolvedValue([payee]);
+    call.mockResolvedValue({ ...paymentResolution(payee), readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["dynamic_wallet_has_unresolved_payout"] });
+    mount(); await select();
+    expect(await screen.findByText("A previous payment still needs review. Check its original reference before sending another payment.")).toBeVisible();
+    expect(document.querySelector('[aria-current="step"]')).toHaveTextContent("Choose payee");
+    expect(api.dynamicOptions).not.toHaveBeenCalled(); expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
   it("refuses an unsupported resolver result and never falls back after failure", async () => {
     call.mockResolvedValue({ ...paymentResolution(), readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["dynamic_payment_admission_unavailable"] });
     mount(); await select(); expect(await screen.findByText(/This payment is currently unavailable/)).toBeVisible();
@@ -72,7 +100,7 @@ describe("BF37.05 unified Move funds entry", () => {
     call.mockRejectedValue(new Error("private provider evidence")); mount(); await select();
     expect(await screen.findByText(/Payment availability could not be verified/)).toBeVisible();
     expect(screen.queryByText("private provider evidence")).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Add Dynamic beneficiary" })).toHaveAttribute("href", "/account/beneficiaries?dynamic=1");
+    expect(screen.getByRole("link", { name: "Add beneficiary" })).toHaveAttribute("href", "/account/beneficiaries?create=1");
     expect(screen.getByRole("link", { name: "Manage beneficiaries" })).toHaveAttribute("href", "/account/beneficiaries");
     expect(api.createTransfer).not.toHaveBeenCalled();
   });
