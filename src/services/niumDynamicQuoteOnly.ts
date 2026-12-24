@@ -1,8 +1,9 @@
 import { requestApi } from "./apiClient";
-import type { PreparationInput } from "./niumDynamicPreparation";
+import { validCountryBinding } from "./niumDynamicPreparation";
+import type { PreparationInput, PreparationScope } from "./niumDynamicPreparation";
 
 export type QuoteOnlyInput = Omit<PreparationInput, "instruction">;
-export type QuoteOnly = QuoteOnlyInput & {
+export type QuoteOnly = QuoteOnlyInput & PreparationScope & {
   contract_version: "nium-dynamic-quote-only-v1"; status: "QUOTE_ONLY";
   source_currency: "USD"; financial_authority: "UNVERIFIED"; confirmable: false; dispatch: "DENIED";
   source_amount_semantics: "REFERENCE_PRINCIPAL_NOT_TOTAL_DEBIT";
@@ -17,7 +18,7 @@ const positive = (v: unknown): v is string => typeof v === "string" && v.length 
   && /^(0|[1-9]\d*)(\.\d+)?$/.test(v) && !/^0(\.0+)?$/.test(v);
 const normalize = (v: string) => v.includes(".") ? v.replace(/0+$/, "").replace(/\.$/, "") : v;
 export function parseQuoteOnly(v: unknown): QuoteOnly | null {
-  if (!object(v) || v.contract_version !== "nium-dynamic-quote-only-v1" || v.status !== "QUOTE_ONLY"
+  if (!object(v) || !validCountryBinding(v) || v.contract_version !== "nium-dynamic-quote-only-v1" || v.status !== "QUOTE_ONLY"
     || v.source_currency !== "USD" || v.financial_authority !== "UNVERIFIED" || v.confirmable !== false || v.dispatch !== "DENIED"
     || ![v.provider_account_id, v.balance_id, v.beneficiary_id].every((n) => Number.isSafeInteger(n) && Number(n) > 0)
     || typeof v.destination_country !== "string" || !/^[A-Z]{2}$/.test(v.destination_country)
@@ -34,7 +35,7 @@ export function parseQuoteOnly(v: unknown): QuoteOnly | null {
   if (normalize(v.entered_amount) !== normalize(v.amount_mode === "SOURCE_AMOUNT" ? v.quote.source_amount : v.quote.destination_amount)) return null;
   // Keep only public quote fields; server evidence/authority selectors are never hydrated.
   return Object.fromEntries(["contract_version", "status", "source_currency", "financial_authority", "confirmable", "dispatch",
-    "provider_account_id", "balance_id", "beneficiary_id", "destination_country", "destination_currency", "payout_rail", "amount_mode", "entered_amount",
+    "provider_account_id", "balance_id", "beneficiary_id", ...(v.country_binding_version === 2 ? ["country_binding_version", "beneficiary_country", "bank_country"] : []), "destination_country", "destination_currency", "payout_rail", "amount_mode", "entered_amount",
     "source_amount_semantics", "destination_amount_semantics", "principal_usd", "fees", "total_usd_debit", "instructed_payout", "recipient_net",
     "financial_valid_until", "origin_service_fee_usd", "origin_fx_markup", "net_amount_guarantee", "reason_codes"].map((k) => [k, v[k]])
     .concat([["quote", { id: v.quote.id, source_amount: v.quote.source_amount, destination_amount: v.quote.destination_amount,

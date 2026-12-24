@@ -58,9 +58,13 @@ export function resolvedPaymentAction(value: PaymentFlowResolution | null, userI
   if (value.pipeline === "DYNAMIC_VERIFIED" && value.readiness === "CONFIRMATION_OUTCOME_REQUIRED" && value.next_action === "GET_CONFIRMATION_OUTCOME"
     && has("confirmation_outcome", "GET", "/nium/dynamic-payouts/financial-v2/verified/confirmation-outcome")
     && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(value.endpoints.confirmation_outcome.query?.client_reference ?? "")) return "outcome";
+  if (value.contract_version !== "nium-unified-payment-flow-v1" || value.source_currency !== "USD"
+    || value.payment_authorized !== false || value.confirmable !== false || value.execution_ready !== false
+    || value.financial_authority !== "NOT_EVALUATED" || !Number.isSafeInteger(value.balance_id) || value.balance_id! <= 0
+    || !Number.isSafeInteger(value.provider_account_id) || value.provider_account_id! <= 0) return "unavailable";
   if (value.pipeline === "STANDARD" && value.payment_flow === "SAME_CURRENCY" && value.destination_currency === "USD"
     && value.readiness === "CUSTOMER_SUBMIT_REQUIRED" && value.next_action === "CREATE_STANDARD_TRANSFER"
-    && value.independent_admin_approval_required && !value.verified_quote_required
+    && value.payout_method === "SWIFT" && value.independent_admin_approval_required && !value.verified_quote_required
     && has("create", "POST", "/transfers") && has("submit", "POST", "/transfers/{transfer_id}/submit")) return "standard";
   if (value.pipeline === "STANDARD_SGD_LOCAL" && value.payment_flow === "CROSS_CURRENCY"
     && value.readiness === "STANDARD_REVIEW_REQUIRED" && value.next_action === "REVIEW_STANDARD_SGD"
@@ -81,6 +85,10 @@ export function paymentFlowMessage(value: PaymentFlowResolution): string {
     beneficiary_registration_required: "This beneficiary must be registered before making a payment. Open Beneficiaries to complete registration.",
     source_wallet_binding_unavailable: "Your USD wallet could not be verified. Refresh your balances before continuing.",
     customer_or_wallet_unavailable: "Your payment account or USD wallet is currently unavailable. Please retry or contact support.",
+    standard_payment_admission_unavailable: "This USD SWIFT payment could not be admitted. Refresh the beneficiary details and retry. If it remains unavailable, ask support to check payment permission and provider requirements.",
+    standard_admin_approval_unavailable: "Independent Admin approval is currently unavailable. Contact support before submitting this payment.",
+    standard_currency_or_corridor_unsupported: "Standard payments require a supported USD SWIFT receiving account. Check the selected currency and payment method.",
+    same_currency_dynamic_unsupported: "Use Standard for USD to USD SWIFT payments. Dynamic requires different source and destination currencies.",
     beneficiary_requirements_unavailable: "Beneficiary requirements could not be verified. Please retry before continuing.",
     beneficiary_corridor_unsupported: "This country, currency and payment method combination is not supported.",
     dynamic_split_country_unsupported: "Dynamic payments are unavailable when beneficiary residence and bank destination countries differ.",

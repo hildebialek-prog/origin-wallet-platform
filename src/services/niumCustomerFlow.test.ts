@@ -21,10 +21,17 @@ describe("BF37.05 customer contracts", () => {
     await resolveNiumPaymentFlow(auth, { beneficiary_id: 4, client_reference: "DYN-exact:case" });
     expect(call).toHaveBeenCalledWith("/user/users/12/nium/payment-flow?source_currency=USD&pipeline=AUTO&beneficiary_id=4&client_reference=DYN-exact%3Acase", { token: auth.token, signal: undefined });
   });
-  it.each(["HK", "BH"])("routes Standard %s USD SWIFT despite read-only authorization flags", (country) => {
+  it.each(["HK", "BH", "SG", "NZ"])("routes Standard %s USD SWIFT despite read-only authorization flags", (country) => {
     const value = paymentResolution(standardSwiftBeneficiary(country), "STANDARD");
     expect(resolvedPaymentAction(value, "12")).toBe("standard");
     expect(value.confirmable).toBe(false);
+  });
+  it("requires exact wallet and supported wire method for new Standard navigation", () => {
+    const value = paymentResolution(standardSwiftBeneficiary("SG"), "STANDARD");
+    expect(resolvedPaymentAction({ ...value, balance_id: undefined }, "12")).toBe("unavailable");
+    expect(resolvedPaymentAction({ ...value, provider_account_id: undefined }, "12")).toBe("unavailable");
+    expect(resolvedPaymentAction({ ...value, payout_method: "LOCAL" }, "12")).toBe("unavailable");
+    expect(paymentFlowMessage({ ...value, reason_codes: ["standard_payment_admission_unavailable"] })).toContain("ask support");
   });
   it("keeps SGD on Standard by default and permits only explicit supported Dynamic", async () => {
     const payee = { ...paymentBeneficiary, country_code: "SG", bank_country_code: "SG", currency: "SGD" };

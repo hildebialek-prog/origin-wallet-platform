@@ -1,5 +1,6 @@
 import { requestApi } from "./apiClient";
 import type { DynamicInstruction, DynamicTransfer } from "./niumDynamicService";
+import { validCountryBinding } from "./niumDynamicPreparation";
 import type { PreparationCandidate, PreparationInput, PreparationScope } from "./niumDynamicPreparation";
 
 export const verifiedVersion = "nium-dynamic-verified-payment-v2";
@@ -95,7 +96,7 @@ const positive = (v: unknown): v is string => decimal(v) && !/^0(\.0+)?$/.test(v
 const digest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
 const timestamp = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d\d-\d\dT.*Z$/.test(v) && Number.isFinite(Date.parse(v));
 const scope = (v: Record<string, unknown>) => [v.provider_account_id,v.balance_id,v.beneficiary_id].every((id) => Number.isSafeInteger(id) && Number(id) > 0)
-  && v.source_currency === "USD" && typeof v.destination_country === "string" && /^[A-Z]{2}$/.test(v.destination_country)
+  && validCountryBinding(v) && v.source_currency === "USD" && typeof v.destination_country === "string" && /^[A-Z]{2}$/.test(v.destination_country)
   && typeof v.destination_currency === "string" && /^[A-Z]{3}$/.test(v.destination_currency) && v.destination_currency !== "USD" && ((v.payout_rail === "LOCAL" && v.contract_version === verifiedVersion)
     || (v.payout_rail === "SWIFT" && v.contract_version === swiftVerifiedVersion));
 const exactKeys = (v: Record<string, unknown>, keys: string[]) => Object.keys(v).sort().join() === [...keys].sort().join();
@@ -128,6 +129,7 @@ export function parseReferencePayment(v: unknown): ReferencePayment | null {
   // Return an audience allowlist; unexpected server evidence is never retained by the UI.
   return { contract_version: verifiedVersion, status: "QUOTE_REFERENCE_ONLY", financial_authority: "UNVERIFIED", confirmable: false, dispatch: "DENIED",
     provider_account_id: v.provider_account_id, balance_id: v.balance_id, beneficiary_id: v.beneficiary_id,
+    ...(v.country_binding_version === 2 ? { country_binding_version: 2, beneficiary_country: v.beneficiary_country, bank_country: v.bank_country } : {}),
     source_currency: v.source_currency, destination_country: v.destination_country, destination_currency: v.destination_currency, payout_rail: v.payout_rail,
     amount_mode: v.amount_mode, entered_amount: v.entered_amount, instruction: v.instruction,
     fees: null, total_usd_debit: null, financial_valid_until: null, reason_codes: v.reason_codes,
@@ -191,7 +193,7 @@ export function parseVerifiedPayment(v: unknown): VerifiedPayment | null {
     return Object.fromEntries(["contract_version","status","financial_authority","confirmable","dispatch","authority_id",
       "authority_fingerprint","review_fingerprint","instruction_fingerprint","instruction","amount_mode","entered_amount",
       "currency_scales","financial_valid_until","fx_requirement","reason_codes","financial_values","provider_account_id",
-      "balance_id","beneficiary_id","source_currency","destination_country","destination_currency","payout_rail"].map((k) => [k,v[k]])) as SwiftVerifiedPayment;
+      "balance_id","beneficiary_id",...(v.country_binding_version === 2 ? ["country_binding_version","beneficiary_country","bank_country"] : []),"source_currency","destination_country","destination_currency","payout_rail"].map((k) => [k,v[k]])) as SwiftVerifiedPayment;
   }
   return v as LocalVerifiedPayment;
 }

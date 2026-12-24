@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Beneficiary } from "@/services/moneyMovementService";
+import type { Balance, Beneficiary } from "@/services/moneyMovementService";
+import { paymentResolution } from "@/test/niumCustomerFlowFixtures";
 import type { ProviderSummary } from "@/services/fxOrderService";
 import {
   buildTransferPayload,
+  accountBalanceDisplay,
   beneficiaryTransferOption,
   createClientReference,
   hasSgdLocalPreparation,
+  hasStandardUsdSwiftAdmission,
   isTransferAmountInput,
   NIUM_HK_USD_SWIFT_CONFIG,
   NIUM_SG_SGD_LOCAL_UNAVAILABLE,
@@ -53,6 +56,48 @@ const values = (overrides = {}) => ({
 });
 
 describe("provider-aware transfer contract", () => {
+  it.each(["HK", "BH", "SG", "NZ"])("uses authoritative Standard resolution for %s without a geographical frontend gate", (bank) => {
+    const payee = { ...beneficiary, bank_country_code: bank };
+    const resolution = paymentResolution(payee, "STANDARD");
+    expect(validateTransferConfiguration({ provider: niumProvider, beneficiary: payee, sourceCurrency: "USD", targetCurrency: "USD",
+      purposeCode: "IR004", purposeOptions: [{ code: "IR004", label: "Invoice" }], resolution, userId: "12" })).toBe("");
+    expect(validateTransferConfiguration({ provider: niumProvider, beneficiary: payee, sourceCurrency: "EUR", targetCurrency: "USD",
+      purposeCode: "IR004", purposeOptions: [{ code: "IR004", label: "Invoice" }], resolution, userId: "12" })).not.toBe("");
+  });
+
+  it("accepts permanent permission without fabricated expiry and still rejects expired evidence and mismatched tuples", () => {
+    const payee: Beneficiary = { ...beneficiary, bank_country_code: "SG", is_registered: true, standard_usd_swift_admission: {
+      allowed: true, reason: null, expires_at: null, authorization_mode: "PERMANENT_POPULATION", beneficiary_id: 42, provider_id: 7,
+      company_country: "HK", destination_country: "SG", source_currency: "USD", destination_currency: "USD", payout_method: "SWIFT" } };
+    expect(hasStandardUsdSwiftAdmission(payee)).toBe(true);
+    expect(hasStandardUsdSwiftAdmission({ ...payee, bank_country_code: "BH" })).toBe(false);
+    expect(hasStandardUsdSwiftAdmission({ ...payee, standard_usd_swift_admission: { ...payee.standard_usd_swift_admission!, authorization_mode: undefined } })).toBe(false);
+    expect(hasStandardUsdSwiftAdmission({ ...payee, standard_usd_swift_admission: { ...payee.standard_usd_swift_admission!, expires_at: new Date(Date.now() - 1).toISOString() } })).toBe(false);
+  });
+
+  it("keeps an owned bound USD balance visible when payment admission is unavailable", () => {
+    const balance: Balance = { id: 3, user_id: 9, provider_id: 7, currency: "USD", available_balance: "19980.00" };
+    const resolution = { ...paymentResolution(beneficiary, "STANDARD"), readiness: "UNAVAILABLE", next_action: "NONE",
+      reason_codes: ["standard_payment_admission_unavailable"], provider_account_id: 10 };
+    const display = accountBalanceDisplay({ balances: [balance], ownerId: "9", providerId: "7", currency: "USD", loading: false, failed: false, resolution });
+    expect(display.balance).toBe(balance); expect(display.message).toBe("Available synchronized balance");
+    for (const wrong of [{ ...balance, user_id: 14 }, { ...balance, provider_id: 10 }, { ...balance, id: 10 }]) {
+      expect(accountBalanceDisplay({ balances: [wrong], ownerId: "9", providerId: "7", currency: "USD", loading: false, failed: false, resolution }).balance).toBeUndefined();
+    }
+  });
+
+  it("distinguishes balance loading, failed requests, missing selection, absent USD and wallet mismatch", () => {
+    const input = { balances: [] as Balance[], ownerId: "9", providerId: "7", currency: "USD", loading: false, failed: false };
+    expect(accountBalanceDisplay({ ...input, loading: true }).message).toContain("Loading balance");
+    expect(accountBalanceDisplay({ ...input, failed: true }).message).toContain("Balance request failed");
+    expect(accountBalanceDisplay({ ...input, providerId: "" }).message).toContain("Select a recipient or wallet");
+    expect(accountBalanceDisplay(input).message).toContain("No USD balance");
+    expect(accountBalanceDisplay({ ...input, resolution: paymentResolution(beneficiary, "STANDARD") }).message).toContain("Wallet binding mismatch");
+    const b: Balance = { id: 3, user_id: 9, provider_id: 7, currency: "USD", available_balance: "0" };
+    expect(accountBalanceDisplay({ ...input, balances: [b] }).balance).toBe(b);
+    expect(accountBalanceDisplay({ ...input, balances: [b, { ...b, id: 4 }] }).message).toContain("Wallet selection required");
+  });
+
   it("allows the bound SGD preparation workflow while dispatch admission remains closed", () => {
     const local: Beneficiary = { ...beneficiary, beneficiary_type: "personal", country_code: "SG", currency: "SGD", payout_method: "LOCAL",
       payout_admission: { allowed: false, reason: "financial_terms_unverified", preparation_allowed: true,

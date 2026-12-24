@@ -1,10 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createTransfer, getBeneficiary, getTransfer, recoverSgdCapturedOutcome, requestSgdRecoveryReview, reviewTransfer } from "./moneyMovementService";
+import { createTransfer, getBalances, getBeneficiary, getTransfer, recoverSgdCapturedOutcome, requestSgdRecoveryReview, reviewTransfer } from "./moneyMovementService";
 const request = vi.hoisted(() => vi.fn());
 vi.mock("./apiClient", () => ({ requestApi: request }));
 beforeEach(() => request.mockReset());
 
 describe("standard SGD customer instruction API", () => {
+  it("distinguishes empty balances from malformed successful responses", async () => {
+    const auth = { userId: "12", token: "customer-token" };
+    const row = { id: 3, user_id: 12, provider_id: 7, currency: "USD", available_balance: "19980.00" };
+    for (const payload of [[row], { data: [row] }]) {
+      request.mockResolvedValueOnce(payload);
+      expect(await getBalances(auth)).toEqual([row]);
+    }
+    for (const payload of [[], { data: [] }]) {
+      request.mockResolvedValueOnce(payload);
+      expect(await getBalances(auth)).toEqual([]);
+    }
+    request.mockResolvedValueOnce({ items: [row] });
+    await expect(getBalances(auth)).rejects.toThrow("Balances could not be loaded");
+  });
   it("prepares review without recording payment acceptance", async () => {
     const payload = { provider_id: 10, beneficiary_id: 9, source_amount: "5.00000001",
       purpose_code: "TRUTHFUL", reference_text: "INV-NEW", client_reference: "new-payment",

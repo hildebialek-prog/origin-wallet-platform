@@ -6,13 +6,14 @@ export const candidateExplanation = "Verified financial terms are unavailable. T
 export type PreparationScope = {
   provider_account_id: number; balance_id: number; beneficiary_id: number; source_currency: "USD";
   destination_country: string; destination_currency: string; payout_rail: string;
+  country_binding_version?: 2; beneficiary_country?: string; bank_country?: string | null;
 };
 export type PreparationOptions = PreparationScope & {
   contract_version: typeof preparationVersion; status: "CANDIDATE_ONLY";
   financial_authority: "UNVERIFIED"; confirmable: false; dispatch: "DENIED";
   currency_scales: Record<string, number>; supported_amount_modes: DynamicMode[]; reason_codes: string[];
 };
-export type PreparationInput = Omit<PreparationScope, "source_currency"> & {
+export type PreparationInput = Omit<PreparationScope, "source_currency" | "country_binding_version" | "beneficiary_country" | "bank_country"> & {
   amount_mode: DynamicMode; entered_amount: string; instruction: DynamicInstruction;
 };
 export type PreparationQuoteRequest = PreparationInput & { client_reference: string };
@@ -47,8 +48,21 @@ const time = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d\d-
 const reasons = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => code(x, /^[a-z][a-z0-9_]{0,127}$/));
 const mode = (v: unknown): v is DynamicMode => v === "SOURCE_AMOUNT" || v === "DESTINATION_AMOUNT";
 const refusal = (v: Record<string, unknown>) => v.contract_version === preparationVersion && v.financial_authority === "UNVERIFIED" && v.confirmable === false && v.dispatch === "DENIED";
+export const validCountryBinding = (v: Record<string, unknown>): boolean => {
+  const keys = ["country_binding_version", "beneficiary_country", "bank_country"];
+  if (!keys.some((key) => Object.prototype.hasOwnProperty.call(v, key))) return true; // Historical response.
+  return keys.every((key) => Object.prototype.hasOwnProperty.call(v, key)) && v.country_binding_version === 2
+    && code(v.beneficiary_country, /^[A-Z]{2}$/) && (v.bank_country === null || code(v.bank_country, /^[A-Z]{2}$/))
+    && v.destination_country === (v.bank_country ?? v.beneficiary_country);
+};
+export const matchesPreparationCountries = (scope: PreparationScope, beneficiary: {
+  country_code: string; bank_country_code?: string | null;
+}): boolean => scope.country_binding_version === 2
+  ? scope.beneficiary_country === beneficiary.country_code && scope.bank_country === (beneficiary.bank_country_code ?? null)
+    && scope.destination_country === (beneficiary.bank_country_code ?? beneficiary.country_code)
+  : scope.destination_country === beneficiary.country_code && (beneficiary.bank_country_code ?? beneficiary.country_code) === beneficiary.country_code;
 const scoped = (v: Record<string, unknown>) => id(v.provider_account_id) && id(v.balance_id) && id(v.beneficiary_id)
-  && v.source_currency === "USD" && code(v.destination_country, /^[A-Z]{2}$/)
+  && validCountryBinding(v) && v.source_currency === "USD" && code(v.destination_country, /^[A-Z]{2}$/)
   && code(v.destination_currency, /^[A-Z]{3}$/) && code(v.payout_rail, /^[A-Z][A-Z0-9_]{0,63}$/);
 
 // Runtime parsing is deliberately limited to the reviewed, nonexecutable contract.

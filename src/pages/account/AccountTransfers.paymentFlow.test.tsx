@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,12 +33,34 @@ const select = async () => {
   await waitFor(() => expect(button).toBeEnabled()); fireEvent.click(button);
 };
 describe("BF37.05 unified Move funds entry", () => {
-  it.each(["HK", "BH"])("reuses the Standard form for resolved %s USD SWIFT without a Dynamic quote", async (country) => {
+  it.each(["HK", "BH", "SG", "NZ"])("reuses the Standard form for resolved %s USD SWIFT without a Dynamic quote", async (country) => {
     const payee = standardSwiftBeneficiary(country);
     api.getBeneficiaries.mockResolvedValue([payee]); call.mockResolvedValue(paymentResolution(payee, "STANDARD"));
     mount(); await select(); expect(await screen.findByPlaceholderText("Enter an amount")).toBeVisible();
     expect(api.dynamicOptions).not.toHaveBeenCalled(); expect(api.createTransfer).not.toHaveBeenCalled();
     expect(call.mock.calls[0][0]).toContain("pipeline=AUTO&beneficiary_id=4");
+  });
+  it("keeps the incident USD balance visible after Standard admission refusal and preserves the empty executable form", async () => {
+    const payee = standardSwiftBeneficiary("SG");
+    api.getBeneficiaries.mockResolvedValue([payee]);
+    api.getBalances.mockResolvedValue([{ id: 3, user_id: 12, provider_id: 10, currency: "USD", available_balance: "19980.00" }]);
+    call.mockResolvedValue({ ...paymentResolution(payee, "STANDARD"), provider_account_id: 77,
+      readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["standard_payment_admission_unavailable"] });
+    mount(); await select();
+    expect(await screen.findByText(/This USD SWIFT payment could not be admitted/)).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "Payment summary" })).getByText(/19,980.00/)).toBeVisible();
+    expect(screen.queryByText("No synced balance")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Enter an amount")).not.toBeInTheDocument();
+    expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+  });
+  it("does not display another wallet when the resolver balance does not match", async () => {
+    const payee = standardSwiftBeneficiary("SG");
+    api.getBeneficiaries.mockResolvedValue([payee]);
+    call.mockResolvedValue({ ...paymentResolution(payee, "STANDARD"), balance_id: 99,
+      readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["standard_payment_admission_unavailable"] });
+    mount(); await select();
+    expect(await screen.findByText(/Wallet binding mismatch/)).toBeVisible();
+    expect(api.createTransfer).not.toHaveBeenCalled();
   });
   it("keeps SGD on Standard and resolves again only after explicit Dynamic selection", async () => {
     const payee = { ...paymentBeneficiary, country_code: "SG", bank_country_code: "SG", currency: "SGD", payout_admission: {

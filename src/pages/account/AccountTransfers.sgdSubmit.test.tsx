@@ -415,6 +415,8 @@ describe("customer standard SGD transfer lifecycle", () => {
     const hk = { ...payee, country_code: "HK", currency: "USD", payout_method: "SWIFT", payout_admission: null };
     api.getBeneficiaries.mockResolvedValue([hk]); api.getBeneficiary.mockResolvedValue(hk);
     api.resolveNiumPaymentFlow.mockResolvedValue({ ...paymentResolution(hk, "STANDARD"), balance_id: 1 });
+    // Standard Review requires the resolver-selected USD wallet to belong to the authenticated customer.
+    api.getBalances.mockResolvedValue([{ id: 1, user_id: 12, provider_id: 10, currency: "USD", available_balance: "85" }]);
     api.createTransfer.mockRejectedValueOnce(new ApiRequestError("Response lost", 0));
     mount(); await details(amount);
     const submit = await screen.findByRole("button", { name: "Submit" });

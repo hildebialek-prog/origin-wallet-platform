@@ -72,6 +72,7 @@ export interface Beneficiary {
   edit_fields?: BeneficiaryEditFields;
   standard_usd_swift_admission?: {
     allowed: boolean; reason: string | null; expires_at: string | null;
+    authorization_mode?: "PERMANENT_POPULATION" | "PERMANENT_CORRIDOR" | "LEGACY_TEMPORARY" | null;
     beneficiary_id: number; provider_id: number; company_country: string;
     destination_country: string; source_currency: string; destination_currency: string; payout_method: string;
   } | null;
@@ -343,12 +344,11 @@ const normalizeList = <T>(payload: ApiListPayload<T>): T[] => {
   return Array.isArray(payload?.data) ? payload.data : [];
 };
 
-export const getBalances = async (params: AuthenticatedParams) =>
-  normalizeList(
-    await requestApi<ApiListPayload<Balance>>(`/user/users/${params.userId}/balances`, {
-      token: params.token,
-    }),
-  );
+export const getBalances = async (params: AuthenticatedParams): Promise<Balance[]> => {
+  const payload = await requestApi<ApiListPayload<Balance>>(`/user/users/${params.userId}/balances`, { token: params.token });
+  if (!Array.isArray(payload) && !Array.isArray(payload?.data)) throw new Error("Balances could not be loaded. Please retry.");
+  return normalizeList(payload);
+};
 
 export const getBankAccounts = async (params: AuthenticatedParams) =>
   normalizeList(

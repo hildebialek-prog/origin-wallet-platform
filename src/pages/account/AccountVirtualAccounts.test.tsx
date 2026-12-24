@@ -164,3 +164,77 @@ describe("Multi-currency VA presentation", () => {
     expect(dialog.queryByText(multiCurrencyVirtualAccounts[0].detail!.bank_name!)).not.toBeInTheDocument();
   });
 });
+
+describe("Portal-discovered active VAs", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getProviders.mockResolvedValue({ data: [] });
+    // API-shaped external inventory: financial eligibility is independent of
+    // displaying the authenticated bank facts in the existing receiving view.
+    const external = {
+      ...virtualAccount({ status: "active", account_category: null, account_type: "GLOBAL",
+        provider_payment_id: "VA-EXTERNAL-24396451", virtual_account_reference: "VA-EXTERNAL-24396451",
+        assigned_at: null, enrichment: { status: null, next_attempt_at: null, updated_at: null },
+        detail: { account_name: "NIUM PTE LTD CMA", bank_name: "JPMorgan Chase Bank N.A., Singapore Branch",
+          provider_bank_name: "JPM_SG", bank_address: "Synthetic bank address, Singapore",
+          routing_code_type: "SWIFT", routing_code_value: "TESTSGSGXXX",
+          routing_code_type_2: "ABA (Wire)", routing_code_value_2: "000000002",
+          provider_account_type: "GLOBAL", provider_account_category: null } }),
+      provenance: "authenticated_provider_discovery", funding_ready: false, funding_rail: null,
+      funding_instructions: null, funding_unavailable_reason: "discovery_funding_semantics_unverified",
+    };
+    mocks.state = { scope: { ...operationContext, version: 2, generation: 0, operations: [], legacy: [] },
+      accounts: [external], providerAccountId: 7, ready: true, checking: false,
+      submitting: false, authorizationPaused: false, error: "" };
+  });
+
+  it.each(["/account/virtual-accounts", "/account/virtual-accounts?tab=approved"])("shows authenticated active inventory and banking details in %s", (path) => {
+    setup(path);
+    const button = screen.getByRole("button", { name: "View banking details for USD account 87" });
+    expect(button).toBeVisible();
+    expect(screen.getByText("active")).toBeVisible();
+    fireEvent.click(button);
+    const dialog = within(screen.getByRole("dialog", { name: "Receiving account details" }));
+    for (const fact of ["NIUM PTE LTD CMA", "JPMorgan Chase Bank N.A., Singapore Branch",
+      "Synthetic bank address, Singapore", "SWIFT TESTSGSGXXX", "ABA (Wire) 000000002", "USD"]) {
+      expect(dialog.getByText(fact)).toBeVisible();
+    }
+    expect(dialog.getAllByText("VA-EXTERNAL-24396451")).toHaveLength(2);
+    expect(dialog.getAllByText("GLOBAL")).toHaveLength(2);
+    expect(dialog.getByText("Requested account category").parentElement).toHaveTextContent("Requested account category-");
+    expect(dialog.getByText("Provider account category").parentElement).toHaveTextContent("Provider account category-");
+    expect(dialog.queryByText(/SELF_FUNDING_ACCOUNT|WIRES|LOCAL_AND_WIRES/)).not.toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: /fund|pay|approve/i })).not.toBeInTheDocument();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
+  it("does not move active Portal inventory to the pending tab", () => {
+    setup("/account/virtual-accounts?tab=pending");
+    expect(screen.queryByRole("button", { name: "View banking details for USD account 87" })).not.toBeInTheDocument();
+    expect(screen.getByText("No virtual accounts in this view")).toBeVisible();
+  });
+
+  it("shows available authenticated fields when another bank fact is missing", () => {
+    mocks.state!.accounts[0].detail = { ...mocks.state!.accounts[0].detail,
+      bank_address: null, routing_code_type_2: null, routing_code_value_2: null };
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "View banking details for USD account 87" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("NIUM PTE LTD CMA")).toBeVisible();
+    expect(dialog.getByText("SWIFT TESTSGSGXXX")).toBeVisible();
+    expect(dialog.getByText("Bank Address").parentElement).toHaveTextContent("Bank Address-");
+    expect(dialog.getByText("Routing code 2").parentElement).toHaveTextContent("Routing code 2-");
+    expect(dialog.queryByText("Synthetic bank address, Singapore")).not.toBeInTheDocument();
+  });
+
+  it("removes an open external detail view when a refreshed API list revokes that record", () => {
+    const { refreshView } = setup();
+    fireEvent.click(screen.getByRole("button", { name: "View banking details for USD account 87" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    mocks.state = { ...mocks.state!, accounts: [] };
+    refreshView();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText("NIUM PTE LTD CMA")).not.toBeInTheDocument();
+    expect(screen.queryByText("SWIFT TESTSGSGXXX")).not.toBeInTheDocument();
+  });
+});

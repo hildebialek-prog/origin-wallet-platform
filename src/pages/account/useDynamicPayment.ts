@@ -10,7 +10,7 @@ import { dynamicOptions, dynamicFinancialQuote, dynamicFinancialReview, dynamicS
   type DynamicMode, type DynamicOptions, type DynamicSubmission,
   type DynamicTransfer, type DynamicTransferPage, type DynamicInstruction } from "@/services/niumDynamicService";
 import { fitsScale, hasControlCharacters, instructionError, purposeCodeError, matchesTransfer, matchesTransferPage, reasonCodes, walletDebitError } from "./dynamicPaymentTerms";
-import { parsePreparationCandidate, parsePreparationOptions, preparationAmountError, samePreparationInput,
+import { parsePreparationCandidate, parsePreparationOptions, preparationAmountError, samePreparationInput, matchesPreparationCountries,
   type PreparationCandidate, type PreparationInput } from "@/services/niumDynamicPreparation";
 
 import { verifiedDestination, parseVerifiedOptions, parseVerifiedPayment, parseReferencePayment, isVerifiedPayment, sameVerifiedInstruction, sameFinancialValues, verifiedQuote, verifiedReview, verifiedConfirm,
@@ -35,7 +35,7 @@ const financialTerminal = new Set(["cancelled", "refunded"]);
 export const isDynamicBeneficiaryCandidate = (beneficiary: Beneficiary, provider?: ProviderSummary) =>
   isNiumProvider(provider?.code) && provider?.status === "active" && provider.supports_transfers
   && beneficiary.provider_id === provider.id && ["active", "approved", "verified"].includes(normalizeStatus(beneficiary.status))
-  && beneficiaryDestinationCountryCode(beneficiary).toUpperCase() === beneficiary.country_code.toUpperCase()
+  && /^[A-Z]{2}$/.test(beneficiary.country_code) && /^[A-Z]{2}$/.test(beneficiaryDestinationCountryCode(beneficiary))
   && typeof beneficiary.currency === "string" && /^[A-Z]{3}$/.test(beneficiary.currency) && beneficiary.currency !== "USD";
 
 export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolean, balances: readonly Balance[], resolution?: { balance_id?: number; provider_account_id?: number; contract_version_required?: string }) {
@@ -96,7 +96,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
   currentIdentity.current = identity;
   const destinationCountry = selected ? beneficiaryDestinationCountryCode(selected) : undefined;
   const resolverBinding = JSON.stringify(resolution ? [resolution.balance_id, resolution.provider_account_id, resolution.contract_version_required] : null);
-  const beneficiaryScope = `${resolverBinding}:${identity}:${beneficiaryId}:${selected?.provider_id}:${selected?.country_code}:${destinationCountry}:${selected?.currency}:${selected?.payout_method}`;
+  const beneficiaryScope = `${resolverBinding}:${identity}:${beneficiaryId}:${selected?.provider_id}:${selected?.country_code}:${selected?.bank_country_code ?? "LEGACY_NULL"}:${destinationCountry}:${selected?.currency}:${selected?.payout_method}`;
   const currentBeneficiaryScope = useRef(beneficiaryScope);
   currentBeneficiaryScope.current = beneficiaryScope;
   const purposeStatus = sameIdentity && purposes.scope === beneficiaryScope ? purposes.status
@@ -114,6 +114,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
     && options.beneficiary.currency === selected?.currency && options.beneficiary.country_code === selected?.country_code
     && beneficiaryDestinationCountryCode(options.beneficiary) === destinationCountry
     && preparation.beneficiary_id === beneficiaryId && preparation.destination_currency === selected?.currency
+    && !!selected && matchesPreparationCountries(preparation, selected)
     && preparation.destination_country === destinationCountry && preparation.payout_rail === selected?.payout_method;
   const currencies = available ? [preparation.destination_currency] : [];
   const rails = available ? [preparation.payout_rail] : [];
@@ -234,7 +235,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       setRefusalCodes([...new Set([...reasonCodes(result.reason_codes), ...reasonCodes(result.quote_availability?.reason_codes)])]);
       const verifiedInput = parseVerifiedOptions(result.verified_preparation);
       const admitted = verifiedInput ?? parsePreparationOptions(result.financial_preparation);
-      if (admitted && admitted.beneficiary_id === beneficiaryId && admitted.destination_country === destinationCountry
+      if (admitted && selected && matchesPreparationCountries(admitted, selected) && admitted.beneficiary_id === beneficiaryId && admitted.destination_country === destinationCountry
         && admitted.destination_currency === selected?.currency && admitted.payout_rail === selected?.payout_method) {
         setCurrency(admitted.destination_currency);
         setMode(admitted.supported_amount_modes[0]);
@@ -426,7 +427,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       if (generation.current !== version || currentScope.current !== requestedScope) return;
       if (result.status === "QUOTE_REFERENCE_ONLY") {
         const reference = parseReferencePayment(result);
-        if (!reference || !samePreparationInput(reference, input)
+        if (!reference || !samePreparationInput(reference, input) || !selected || !matchesPreparationCountries(reference, selected)
           || !Object.entries(input.instruction).every(([key, value]) => reference.instruction[key as keyof DynamicInstruction] === value)) {
           throw new Error("The provider quote does not match this payment.");
         }
@@ -434,7 +435,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
         setQuoteFailure(Date.parse(reference.quote.expires_at) <= Date.now() ? "expired" : "unavailable");
         return; // Reference data never populates quote/review/acceptance state.
       }
-      if ((!parsePreparationCandidate(result) && !parseVerifiedPayment(result)) || !samePreparationInput(result, input)
+      if ((!parsePreparationCandidate(result) && !parseVerifiedPayment(result)) || (!samePreparationInput(result, input) || !selected || !matchesPreparationCountries(result, selected))
         || (isVerifiedPayment(result) && !sameVerifiedInstruction(result, input))) throw new Error("The financial preparation does not match this payment.");
       if (result.financial_valid_until && Date.parse(result.financial_valid_until) <= Date.now()) {
         requestIdentity.current = null;
@@ -478,7 +479,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
       const response = await dynamicQuoteOnly(auth, selectors, controller.signal);
       if (version !== generation.current || currentRateScope.current !== requestedScope) return;
       const result = parseQuoteOnly(response);
-      if (!result || !sameQuoteOnlyInput(result, selectors)) throw new Error("The quote does not match this payment.");
+      if (!result || !sameQuoteOnlyInput(result, selectors) || !selected || !matchesPreparationCountries(result, selected)) throw new Error("The quote does not match this payment.");
       if (Date.parse(result.quote.expires_at) <= Date.now()) { setQuoteFailure("expired"); return; }
       setRate({ scope: requestedScope, value: result }); setQuoteFailure("idle");
     } catch (failure) {
@@ -541,7 +542,7 @@ export function useDynamicPayment(selected: Beneficiary | null, canWrite: boolea
         && result.authority_id === prepared.authority_id && result.authority_fingerprint === prepared.authority_fingerprint && sameVerifiedInstruction(result,input)
         : !isVerifiedPayment(result) && !!parsePreparationCandidate(result) && result.financial_snapshot_id === prepared.financial_snapshot_id
           && result.snapshot_version === prepared.snapshot_version && result.financial_fingerprint === prepared.financial_fingerprint;
-      if (!sameIdentity || !samePreparationInput(result,input) || result.instruction_fingerprint !== prepared.instruction_fingerprint
+      if (!sameIdentity || !(samePreparationInput(result,input) && !!selected && matchesPreparationCountries(result, selected)) || result.instruction_fingerprint !== prepared.instruction_fingerprint
         || !sameFinancialValues(result.financial_values, prepared.financial_values) || result.financial_valid_until !== prepared.financial_valid_until)
         throw new Error("Reviewed financial terms changed. Prepare the payment again.");
       setReview(result);

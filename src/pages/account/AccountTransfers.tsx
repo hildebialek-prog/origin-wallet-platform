@@ -67,6 +67,7 @@ import { belongsToIdentity, canCancelPayment, canLeavePayment, claimPaymentIdent
   structuredTransfer, writePaymentIdentity, type PaymentIdentity } from "./paymentSafety";
 import {
   buildTransferPayload,
+  accountBalanceDisplay,
   beneficiaryTransferOption,
   isNiumProvider,
   isTransferAmountInput,
@@ -130,6 +131,7 @@ const AccountTransfers = () => {
   const routing = useNiumPaymentFlow(String(user?.id ?? ""), token ?? "");
   const clearRouting = routing.clear;
   const [form, setForm] = useState<TransferForm>(defaultForm);
+  const [balanceSelection, setBalanceSelection] = useState<{ ownerId: string; providerId: string; beneficiaryId: number } | null>(null);
   const [paymentFlow, setPaymentFlow] = useState<PaymentFlow>("legacy");
   const [step, setStep] = useState<WizardStep>("payee");
   const [search, setSearch] = useState("");
@@ -252,8 +254,13 @@ const AccountTransfers = () => {
   const balanceCurrencies = Array.from(new Set(providerBalances.map((balance) => balance.currency))).sort();
   const sourceCurrencies = isNiumProvider(selectedProvider?.code) ? ["USD"] : balanceCurrencies.length ? balanceCurrencies : currencyOptions;
   const selectedBalance = providerBalances.find((balance) => balance.currency === form.sourceCurrency
-    && (balance.user_id === undefined || String(balance.user_id) === String(user?.id))
-    && (!isNiumProvider(selectedProvider?.code) || !routing.result?.balance_id || balance.id === routing.result.balance_id));
+    && String(balance.user_id) === String(user?.id)
+    && (!isNiumProvider(selectedProvider?.code) || !routing.result?.balance_id || String(balance.id) === String(routing.result.balance_id)));
+  const displayProviderId = form.providerId || (balanceSelection?.ownerId === String(user?.id) ? balanceSelection.providerId : "");
+  const displayBeneficiaryId = Number(form.beneficiaryId) || balanceSelection?.beneficiaryId;
+  const balanceDisplay = accountBalanceDisplay({ balances, ownerId: String(user?.id), providerId: displayProviderId,
+    currency: form.sourceCurrency, loading: balancesQuery.isLoading, failed: balancesQuery.isError,
+    resolution: routing.result?.beneficiary_id === displayBeneficiaryId ? routing.result : null });
   const effectiveSourceAmount = toNumber(form.sourceAmount);
   const niumPurposeCodesEnabled = paymentFlow === "legacy" && !!user?.id && !!token && shouldFetchNiumPurposeCodes(selectedProvider?.code);
   const purposeCodesQuery = useQuery({
@@ -400,7 +407,9 @@ const AccountTransfers = () => {
     }
     const provider = providerById.get(beneficiary.provider_id);
     if (!wizardBeneficiaryOption(beneficiary, provider).selectable) return;
+    setBalanceSelection({ ownerId: String(user?.id), providerId: String(beneficiary.provider_id), beneficiaryId: beneficiary.id });
     dynamic.invalidate(); setConfirmedSgdTerms(null); setFormError("");
+    let resolvedStandard = false;
     if (isNiumProvider(provider?.code) && !identity) {
       // Clear the previous executable UI while this read-only resolution is outstanding.
       setPaymentFlow("legacy"); setForm(defaultForm); setStep("payee");
@@ -426,15 +435,17 @@ const AccountTransfers = () => {
           setFormError(paymentFlowMessage(result));
           return;
         }
+        resolvedStandard = true;
       } catch {
         setFormError("Payment availability could not be verified. Please retry before continuing."); return;
       }
     } else routing.clear();
-    if (!beneficiaryTransferOption(beneficiary, provider).selectable) {
+    if (!resolvedStandard && !beneficiaryTransferOption(beneficiary, provider).selectable) {
       setFormError("This beneficiary is unavailable for Standard payments."); return;
     }
     setPaymentFlow("legacy");
-    const nextBalance = balances.find((balance) => balance.provider_id === beneficiary.provider_id && (!isNiumProvider(provider?.code) || balance.currency === "USD"));
+    const nextBalance = balances.find((balance) => String(balance.provider_id) === String(beneficiary.provider_id)
+      && String(balance.user_id) === String(user?.id) && (!isNiumProvider(provider?.code) || balance.currency === "USD"));
     setForm({ ...defaultForm, providerId: String(beneficiary.provider_id), beneficiaryId: String(beneficiary.id),
       sourceCurrency: nextBalance?.currency ?? "USD", targetCurrency: beneficiary.currency,
       ...(identity ? { sourceAmount: form.sourceAmount, purposeCode: form.purposeCode, referenceText: form.referenceText } : {}),
@@ -470,6 +481,8 @@ const AccountTransfers = () => {
       purposeCode: form.purposeCode,
       purposeOptions,
       allowSgdPreparation: true,
+      resolution: routing.result,
+      userId: String(user?.id),
     });
     if (corridorValidation) return corridorValidation;
     if (effectiveSourceAmount <= 0) return "Enter a sending amount.";
@@ -551,7 +564,7 @@ const AccountTransfers = () => {
       return;
     }
 
-    // HK SWIFT review is read-only. Claim its durable identity immediately before Create.
+    // Standard USD SWIFT review is read-only. Claim its durable identity immediately before Create.
     if (!(isNiumProvider(selectedProvider?.code) && form.targetCurrency === "SGD")) {
       if (!identityReady) { setFormError("Saved payment identity must be checked before continuing."); return; }
       setFormError(""); setStep("review"); return;
@@ -825,7 +838,8 @@ const AccountTransfers = () => {
                     form={form}
                     selectedProvider={selectedProvider}
                     selectedBeneficiary={selectedBeneficiary}
-                    selectedBalance={selectedBalance}
+                    selectedBalance={balanceDisplay.balance}
+                    balanceMessage={balanceDisplay.message}
                     sourceCurrencies={sourceCurrencies}
                     effectiveSourceAmount={effectiveSourceAmount}
                     payoutAmounts={confirmedSgdTerms?.key === sgdFinancialKey(form, selectedBeneficiary) ? confirmedSgdTerms.amounts : null}
@@ -848,7 +862,8 @@ const AccountTransfers = () => {
                     form={form}
                     provider={selectedProvider}
                     beneficiary={selectedBeneficiary}
-                    balance={selectedBalance}
+                    balance={balanceDisplay.balance}
+                    balanceMessage={balanceDisplay.message}
                     effectiveSourceAmount={effectiveSourceAmount}
                     purposeLabel={selectedPurpose?.label ?? form.purposeCode}
                     creating={createMutation.isPending}
@@ -902,7 +917,8 @@ const AccountTransfers = () => {
               dynamicPayment={paymentFlow === "dynamic" ? <DynamicSummary payment={dynamic} /> : undefined}
               provider={paymentFlow === "dynamic" && dynamic.saved ? providerById.get(beneficiaryById.get(dynamic.recoveryBeneficiaryId)?.provider_id) ?? null : step === "result" && createdTransfer ? providerById.get(createdTransfer.provider_id) ?? null : selectedProvider}
               beneficiary={paymentFlow === "dynamic" && dynamic.saved ? beneficiaryById.get(dynamic.recoveryBeneficiaryId) ?? null : step === "result" && createdTransfer ? createdTransfer.beneficiary ?? beneficiaryById.get(Number(createdTransfer.beneficiary_id)) ?? null : selectedBeneficiary}
-              balance={selectedBalance}
+              balance={balanceDisplay.balance}
+              balanceMessage={balanceDisplay.message}
               sourceAmount={step === "result" && createdTransfer ? toNumber(createdTransfer.source_amount) : effectiveSourceAmount}
               form={step === "result" && createdTransfer ? transferFormFromTransfer(createdTransfer) : form}
               payoutAmounts={step === "result" && createdTransfer ? createdTransfer.payout_amounts
@@ -1073,6 +1089,7 @@ export const DetailsStep = ({
   selectedProvider,
   selectedBeneficiary,
   selectedBalance,
+  balanceMessage = "Select a wallet to view its balance.",
   sourceCurrencies,
   effectiveSourceAmount,
   onBack,
@@ -1089,6 +1106,7 @@ export const DetailsStep = ({
   selectedProvider: ProviderSummary | null;
   selectedBeneficiary: Beneficiary | null;
   selectedBalance?: Balance;
+  balanceMessage?: string;
   sourceCurrencies: string[];
   effectiveSourceAmount: number;
   onBack: () => void;
@@ -1121,7 +1139,7 @@ export const DetailsStep = ({
         <WalletCards className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
           Available balance:{" "}
-          <strong>{selectedBalance ? formatAmount(selectedBalance.available_balance, selectedBalance.currency) : "No synced balance"}</strong>
+          <strong>{selectedBalance ? formatAmount(selectedBalance.available_balance, selectedBalance.currency) : balanceMessage}</strong>
         </span>
       </div>
 
@@ -1195,6 +1213,7 @@ export const ReviewStep = ({
   provider,
   beneficiary,
   balance,
+  balanceMessage = "Select a wallet to view its balance.",
   effectiveSourceAmount,
   purposeLabel,
   creating,
@@ -1207,6 +1226,7 @@ export const ReviewStep = ({
   provider: ProviderSummary | null;
   beneficiary: Beneficiary | null;
   balance?: Balance;
+  balanceMessage?: string;
   effectiveSourceAmount: number;
   purposeLabel: string;
   creating: boolean;
@@ -1251,7 +1271,7 @@ export const ReviewStep = ({
         </>}
         <ReviewItem label="Fee handling" value={payoutFeePresentation(beneficiary?.payout_method)} />
         <ReviewItem label="Funding source" value="Nium wallet balance" />
-        <ReviewItem label="Available balance" value={balance ? <CurrencyDisplay currency={balance.currency}>{formatAmount(balance.available_balance, balance.currency)}</CurrencyDisplay> : "No synced balance"} />
+        <ReviewItem label="Available balance" value={balance ? <CurrencyDisplay currency={balance.currency}>{formatAmount(balance.available_balance, balance.currency)}</CurrencyDisplay> : balanceMessage} />
         <ReviewItem label="Purpose" value={purposeLabel} />
         <ReviewItem label="Reference" value={form.referenceText || "-"} />
       </div>
@@ -1380,6 +1400,7 @@ export const PaymentSummary = ({
   provider,
   beneficiary,
   balance,
+  balanceMessage = "Select a wallet to view its balance.",
   sourceAmount,
   form,
   payoutAmounts,
@@ -1388,6 +1409,7 @@ export const PaymentSummary = ({
   provider: ProviderSummary | null;
   beneficiary: Beneficiary | null;
   balance?: Balance;
+  balanceMessage?: string;
   sourceAmount: number;
   form: TransferForm;
   payoutAmounts?: NiumPayoutAmounts | null;
@@ -1402,7 +1424,7 @@ export const PaymentSummary = ({
       <SummaryLine label="Infrastructure" value={provider ? getProviderDisplayName(provider) : PRIMARY_PROVIDER_NAME} />
       <SummaryLine label="Payee" value={beneficiary?.full_name ?? "Not selected"} />
       <SummaryLine label="Funding" value={isNiumProvider(provider?.code) ? "Nium wallet balance" : "Provider funding account"} />
-      <SummaryLine label="Available" value={balance ? <CurrencyDisplay currency={balance.currency}>{formatAmount(balance.available_balance, balance.currency)}</CurrencyDisplay> : "No synced balance"} />
+      <SummaryLine label="Available" value={balance ? <CurrencyDisplay currency={balance.currency}>{formatAmount(balance.available_balance, balance.currency)}</CurrencyDisplay> : balanceMessage} />
       <SummaryLine label="Transfer amount" value={sourceAmount > 0 ? <CurrencyDisplay currency={form.sourceCurrency}>{formatAmount(sourceAmount, form.sourceCurrency)}</CurrencyDisplay> : "-"} />
       <SummaryLine label="Destination currency" value={form.targetCurrency} />
       {isNiumProvider(provider?.code) && form.targetCurrency === "SGD" ? <SgdLocalAmountBreakdown sourceAmount={form.sourceAmount} amounts={payoutAmounts} /> : <>

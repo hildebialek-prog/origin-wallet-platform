@@ -170,6 +170,40 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+describe("Dynamic beneficiary and bank country binding", () => {
+  it.each(["LOCAL", "SWIFT"])("offers a provider-supported split-country %s preparation", async (rail) => {
+    const selected: Beneficiary = { ...beneficiary, country_code: "HK", bank_country_code: "SG", currency: "SGD", payout_method: rail };
+    api.dynamicOptions.mockResolvedValue({ ...options(["SGD"]), beneficiary: selected,
+      verified_preparation: { ...verifiedOptions("SGD", "SG"), payout_rail: rail,
+        contract_version: rail === "SWIFT" ? "nium-dynamic-verified-payment-v3" : "nium-dynamic-verified-payment-v2",
+        country_binding_version: 2, beneficiary_country: "HK", bank_country: "SG" } });
+    const { result } = renderHook(() => useDynamicPayment(selected, true, [wallet]));
+    await waitFor(() => expect(result.current.currency).toBe("SGD"));
+    await waitFor(() => expect(result.current.busy).toBe(false));
+    expect(result.current.available).toBe(true);
+    expect(result.current.availableBalance).toBe(wallet.available_balance);
+    expect(api.verifiedConfirm).not.toHaveBeenCalled();
+  });
+
+  it("discards reviewed authority when a raw null bank changes to an explicit same-country bank", async () => {
+    const countries = { country_binding_version: 2 as const, beneficiary_country: "GB", bank_country: null };
+    api.dynamicOptions.mockResolvedValue({ ...options(), verified_preparation: { ...verifiedOptions(), ...countries } });
+    api.verifiedQuote.mockImplementation(async (_auth, body) => ({ ...executableQuote(body), ...countries }));
+    const { result, rerender } = mount();
+    await ready(result); await enterAndQuote(result); await prepareReview(result);
+    act(() => result.current.setAccepted(true));
+    expect(result.current.accepted).toBe(true);
+    // Even though the effective destination is unchanged, these are different retained facts.
+    const pending = deferred<DynamicOptions>();
+    api.dynamicOptions.mockReturnValue(pending.promise);
+    rerender({ selected: { ...beneficiary, bank_country_code: "GB" }, balances: [wallet] });
+    expect(result.current.quote).toBeNull(); expect(result.current.review).toBeNull();
+    expect(result.current.accepted).toBe(false);
+    await act(async () => { pending.resolve(options()); });
+    expect(api.verifiedConfirm).not.toHaveBeenCalled();
+  });
+});
+
 describe("Dynamic instruction catalogue and binding", () => {
   it.each(["", "NOT-IN-CATALOGUE"])("refuses a missing or unlisted purpose %j before Review", async (code) => {
     const { result } = mount(); await ready(result); await enterAndQuote(result);

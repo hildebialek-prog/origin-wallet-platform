@@ -1,7 +1,8 @@
 import { beneficiaryDestinationCountryCode } from "@/lib/beneficiaryCountry";
-import type { Beneficiary, Transfer, TransferPayload } from "@/services/moneyMovementService";
+import type { Balance, Beneficiary, Transfer, TransferPayload } from "@/services/moneyMovementService";
 import type { ProviderSummary, PurposeCodeOption } from "@/services/fxOrderService";
 import { normalizeStatus } from "@/lib/status";
+import { resolvedPaymentAction, type PaymentFlowResolution } from "@/services/niumCustomerFlow";
 
 export const NIUM_HK_USD_SWIFT_CONFIG = {
   providerCode: "nium",
@@ -38,6 +39,30 @@ export type TransferPayloadValues = {
 
 export const isNiumProvider = (providerCode?: string | null) =>
   providerCode?.trim().toLowerCase() === NIUM_HK_USD_SWIFT_CONFIG.providerCode;
+
+/** Display only. A synchronized row never grants payment authority or spendable capacity. */
+export function accountBalanceDisplay({ balances, ownerId, providerId, currency, loading, failed, resolution }: {
+  balances: Balance[]; ownerId: string; providerId: string; currency: string; loading: boolean; failed: boolean;
+  resolution?: PaymentFlowResolution | null;
+}): { balance?: Balance; message: string } {
+  if (loading) return { message: "Loading balance…" };
+  if (failed) return { message: "Balance request failed. Please refresh balances." };
+  if (!providerId) return { message: "Select a recipient or wallet to view its balance." };
+  const rows = balances.filter((b) => String(b.provider_id) === providerId && b.currency === currency
+    && String(b.user_id) === ownerId);
+  if (resolution && (String(resolution.provider_id) !== providerId
+    || resolution.source_currency !== currency || resolution.reason_codes.includes("source_wallet_binding_unavailable"))) {
+    return { message: "Wallet binding mismatch. Refresh your balances before continuing." };
+  }
+  if (resolution?.balance_id !== undefined) {
+    const balance = rows.find((b) => String(b.id) === String(resolution.balance_id));
+    return balance ? { balance, message: "Available synchronized balance" }
+      : { message: "Wallet binding mismatch. Refresh your balances before continuing." };
+  }
+  if (!rows.length) return { message: `No ${currency} balance is synchronized for this wallet.` };
+  if (rows.length !== 1) return { message: "Wallet selection required. Refresh payment availability to select the matching wallet." };
+  return { balance: rows[0], message: "Available synchronized balance" };
+}
 
 export const purposeOptionsForProvider = (providerCode?: string | null) =>
   isNiumProvider(providerCode) ? NIUM_HK_USD_SWIFT_CONFIG.purposes : [];
@@ -152,12 +177,13 @@ export const hasSgdLocalPreparation = (beneficiary: Beneficiary) => {
 
 export const hasStandardUsdSwiftAdmission = (b: Beneficiary) => {
   const a = b.standard_usd_swift_admission;
-  return b.country_code === "HK" && b.bank_country_code === "BH" && b.currency === "USD" &&
+  return b.currency === "USD" &&
     b.payout_method === "SWIFT" && ["business", "company", "corporate"].includes(b.beneficiary_type) &&
     b.is_registered === true && a?.allowed === true && a.reason === null &&
-    a.beneficiary_id === b.id && a.provider_id === b.provider_id && a.company_country === "HK" &&
-    a.destination_country === "BH" && a.source_currency === "USD" && a.destination_currency === "USD" &&
-    a.payout_method === "SWIFT" && !!a.expires_at && Date.parse(a.expires_at) > Date.now();
+    a.beneficiary_id === b.id && a.provider_id === b.provider_id && a.company_country === b.country_code &&
+    a.destination_country === beneficiaryDestinationCountryCode(b) && a.source_currency === "USD" && a.destination_currency === "USD" &&
+    a.payout_method === "SWIFT" && (a.expires_at !== null ? Date.parse(a.expires_at) > Date.now()
+      : ["PERMANENT_POPULATION", "PERMANENT_CORRIDOR"].includes(a.authorization_mode ?? ""));
 };
 
 export const isNiumBeneficiaryAvailable = (beneficiary: Beneficiary) => {
@@ -169,7 +195,7 @@ export const isNiumBeneficiaryAvailable = (beneficiary: Beneficiary) => {
     beneficiaryPayoutMethod(beneficiary) === NIUM_HK_USD_SWIFT_CONFIG.payoutMethod) || hasSgdLocalAdmission(beneficiary);
 };
 
-export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation = false }: {
+export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation = false, resolution, userId }: {
   provider: ProviderSummary;
   beneficiary: Beneficiary;
   sourceCurrency: string;
@@ -178,8 +204,18 @@ export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourc
   purposeOptions?: readonly PurposeCodeOption[];
   // The customer wizard can prepare a review without granting dispatch admission.
   allowSgdPreparation?: boolean;
+  resolution?: PaymentFlowResolution | null;
+  userId?: string;
 }) => {
   if (!isNiumProvider(provider.code)) return "";
+  if (resolution && userId && resolvedPaymentAction(resolution, userId) === "standard"
+    && resolution.beneficiary_id === beneficiary.id && resolution.provider_id === provider.id
+    && resolution.source_currency === sourceCurrency && resolution.destination_currency === targetCurrency
+    && beneficiary.currency === targetCurrency && resolution.destination_country === beneficiaryDestinationCountryCode(beneficiary)
+    && resolution.payout_method === beneficiary.payout_method) {
+    return purposeCode && purposeOptions?.some((purpose) => purpose.code === purposeCode)
+      ? "" : "Select a supported Nium payment purpose.";
+  }
   if (beneficiaryDestinationCountryCode(beneficiary).toUpperCase() !== beneficiary.country_code.toUpperCase() && !hasStandardUsdSwiftAdmission(beneficiary)) {
     return "This receiving account requires separately verified cross-border payout authorization.";
   }
@@ -192,7 +228,8 @@ export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourc
     if (!purposeCode || !purposeOptions?.some((purpose) => purpose.code === purposeCode)) return "Select a supported Nium payment purpose.";
     return "";
   }
-  if (targetCurrency !== config.destinationCurrency || beneficiary.currency !== config.destinationCurrency || beneficiary.country_code !== config.destinationCountry) {
+  if (targetCurrency !== config.destinationCurrency || beneficiary.currency !== config.destinationCurrency
+    || (!hasStandardUsdSwiftAdmission(beneficiary) && beneficiary.country_code !== config.destinationCountry)) {
     return "This Nium beneficiary corridor is not currently available. Select an active HK beneficiary receiving USD.";
   }
   if (beneficiaryPayoutMethod(beneficiary) !== config.payoutMethod) return "The Nium beneficiary payout method must be SWIFT.";
@@ -204,7 +241,7 @@ export const validateNiumTransferConfiguration = ({ provider, beneficiary, sourc
 // These checks improve UX only. The API remains authoritative for authenticated ownership,
 // provider/beneficiary association, active/clear/reconciled provider accounts, fees, corridor,
 // currency, amount and purpose/source-of-funds/SWIFT-fee allowlists, idempotency, and submission.
-export const validateTransferConfiguration = ({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation = false }: {
+export const validateTransferConfiguration = ({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation = false, resolution, userId }: {
   provider: ProviderSummary | null;
   beneficiary: Beneficiary | null;
   sourceCurrency: string;
@@ -212,12 +249,14 @@ export const validateTransferConfiguration = ({ provider, beneficiary, sourceCur
   purposeCode: string;
   purposeOptions?: readonly PurposeCodeOption[];
   allowSgdPreparation?: boolean;
+  resolution?: PaymentFlowResolution | null;
+  userId?: string;
 }) => {
   if (!provider?.supports_transfers) return "The selected provider does not support transfers.";
   if (!beneficiary || normalizeStatus(beneficiary.status) !== "active") return "The selected beneficiary must be active.";
   if (beneficiary.provider_id !== provider.id) return "The selected beneficiary is not associated with this provider.";
   if (!isNiumProvider(provider.code)) return "This provider transfer rail is not currently available.";
-  return validateNiumTransferConfiguration({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation });
+  return validateNiumTransferConfiguration({ provider, beneficiary, sourceCurrency, targetCurrency, purposeCode, purposeOptions, allowSgdPreparation, resolution, userId });
 };
 
 export const beneficiaryTransferOption = (beneficiary: Beneficiary, provider?: ProviderSummary) => {
