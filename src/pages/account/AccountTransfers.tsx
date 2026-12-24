@@ -48,6 +48,7 @@ import {
   type Balance,
   type Beneficiary,
   type Transfer,
+  type TransferReview,
   type NiumPayoutAmounts,
 } from "@/services/moneyMovementService";
 import {
@@ -103,6 +104,10 @@ type PaymentFlow = "legacy" | "dynamic";
 
 type TransferForm = ReturnType<typeof transferFormFromTransfer>;
 
+const sgdDisplayIdentity = (ownerId: string, saved: PaymentIdentity) => JSON.stringify([
+  ownerId, saved.transferId, saved.clientReference, saved.preparationId, saved.fingerprint,
+]);
+
 const defaultForm: TransferForm = {
   providerId: "",
   beneficiaryId: "",
@@ -138,7 +143,9 @@ const AccountTransfers = () => {
   const [formError, setFormError] = useState("");
   const [requiredRecovery, setRequiredRecovery] = useState("");
   const [createdTransfer, setCreatedTransfer] = useState<Transfer | null>(null);
-  const [confirmedSgdTerms, setConfirmedSgdTerms] = useState<{ key: string; amounts: NiumPayoutAmounts | null } | null>(null);
+  const [confirmedSgdTerms, setConfirmedSgdTerms] = useState<{
+    key: string; identityKey: string; amounts: NiumPayoutAmounts | null;
+  } | null>(null);
   const [sgdBusy, setSgdBusy] = useState(false);
   const [identity, setIdentity] = useState<PaymentIdentity | null>(null);
   const [identityReady, setIdentityReady] = useState(false);
@@ -249,6 +256,10 @@ const AccountTransfers = () => {
 
   const selectedProvider = transferProviders.find((provider) => String(provider.id) === form.providerId) ?? null;
   const selectedBeneficiary = beneficiaryById.get(Number(form.beneficiaryId)) ?? null;
+  const sgdTermsKey = sgdFinancialKey(form, selectedBeneficiary);
+  const sgdTermsIdentity = identity?.transferId ? sgdDisplayIdentity(String(user?.id), identity) : null;
+  const currentSgdAmounts = paymentFlow === "legacy" && confirmedSgdTerms?.identityKey === sgdTermsIdentity
+    && confirmedSgdTerms?.key === sgdTermsKey ? confirmedSgdTerms.amounts : null;
   const legacyEligibility = selectedBeneficiary ? beneficiaryTransferOption(selectedBeneficiary, selectedProvider ?? undefined) : null;
   const providerBalances = balances.filter((balance) => String(balance.provider_id) === form.providerId);
   const balanceCurrencies = Array.from(new Set(providerBalances.map((balance) => balance.currency))).sort();
@@ -431,7 +442,7 @@ const AccountTransfers = () => {
           await recoverResolvedOutcome(result.endpoints.confirmation_outcome.query!.client_reference);
           return;
         }
-        if (action !== "standard" && action !== "sgd") {
+        if (action !== "standard") {
           setFormError(paymentFlowMessage(result));
           return;
         }
@@ -467,8 +478,11 @@ const AccountTransfers = () => {
     if (!verifiedForTransfers) return "KYC/KYB must be approved before creating transfers.";
     if (requiredRecovery) return "Resolve the previous confirmation before starting another payment.";
     if (routing.loading) return "Checking payment availability. Please wait.";
+    if (isNiumProvider(selectedProvider?.code) && form.targetCurrency === "SGD" && !identity?.transferId) {
+      return "Reopen an existing saved SGD instruction, or select the beneficiary again to check Dynamic payment availability.";
+    }
     if (isNiumProvider(selectedProvider?.code) && !identity && (routing.result?.beneficiary_id !== selectedBeneficiary?.id
-      || !["standard", "sgd"].includes(resolvedPaymentAction(routing.result, String(user?.id))))) return "Verify payment availability before continuing.";
+      || resolvedPaymentAction(routing.result, String(user?.id)) !== "standard")) return "Verify payment availability before continuing.";
     if (!selectedProvider) return "Transfer rail is not available yet.";
     if (!selectedBeneficiary) return "Select a beneficiary before continuing.";
     const amountValidation = validateTransferAmount(form.sourceAmount);
@@ -525,6 +539,23 @@ const AccountTransfers = () => {
     if (!saved) throw new Error("Payment identity is unavailable. Reopen the saved payment.");
     setIdentity(rememberPaymentTransfer(String(user!.id), saved, transfer));
   };
+  const updateReviewedSgdAmounts = (review: TransferReview | null, amounts: NiumPayoutAmounts | null) => {
+    if (paymentFlow !== "legacy" || !identity?.transferId || !selectedBeneficiary
+      || !isNiumProvider(selectedProvider?.code) || form.targetCurrency !== "SGD") return;
+    const clearAmounts = () => setConfirmedSgdTerms((current) => current?.identityKey === sgdTermsIdentity && current.amounts !== null
+      ? { ...current, amounts: null } : current);
+    let saved: PaymentIdentity | null;
+    try { saved = readPaymentIdentity(String(user!.id)); }
+    catch { clearAmounts(); return; }
+    if (!saved || sgdDisplayIdentity(String(user!.id), saved) !== sgdTermsIdentity
+      || (review && !belongsToIdentity(review, saved))) { clearAmounts(); return; }
+    if (!review || !amounts) { clearAmounts(); return; }
+    setConfirmedSgdTerms((current) => {
+      // Keep a changed instruction fenced even if a display callback arrives later.
+      if (current?.identityKey === sgdTermsIdentity && current.key !== sgdTermsKey) return current;
+      return { key: sgdTermsKey, identityKey: sgdTermsIdentity!, amounts };
+    });
+  };
   const showSavedTransfer = (transfer: Transfer) => {
     saveTransfer(transfer); setCreatedTransfer(transfer); setStep("result"); void refreshTransfers();
   };
@@ -549,7 +580,8 @@ const AccountTransfers = () => {
         beneficiaryId: transfer.beneficiary_id!, transferId: transfer.id, clientReference: transfer.client_reference,
         preparationId: crypto.randomUUID(), fingerprint };
       writePaymentIdentity(String(user!.id), reopened); setIdentity(reopened);
-      setConfirmedSgdTerms({ key: sgdFinancialKey(restored, current), amounts: transfer.payout_amounts ?? null });
+      setConfirmedSgdTerms({ key: sgdFinancialKey(restored, current), identityKey: sgdDisplayIdentity(String(user!.id), reopened),
+        amounts: transfer.payout_amounts ?? null });
       queryClient.setQueryData<Beneficiary[]>(["money-beneficiaries", user?.id, token], (items) =>
         (items ?? []).map((item) => item.id === current.id ? current : item));
       setPaymentFlow("legacy"); setForm(restored); setFormError(""); setStep("details");
@@ -572,8 +604,12 @@ const AccountTransfers = () => {
 
     preparing.current = true; setSgdBusy(true);
     try {
-      const { transfer } = await prepareIdentity();
-      if (transfer && (paymentUncertain(transfer) || (transfer.status !== "draft" && transfer.payout_workflow?.can_refresh_review !== true))) {
+      // Historical SGD review must retain an already persisted instruction and its identity.
+      if (!identity?.transferId) throw new Error("Reopen the saved SGD instruction before reviewing it.");
+      await verifyIdentity();
+      const transfer = await findSavedPayment(identity);
+      if (!transfer) throw new Error("The saved SGD instruction could not be found. Check its original reference before continuing.");
+      if (paymentUncertain(transfer) || (transfer.status !== "draft" && transfer.payout_workflow?.can_refresh_review !== true)) {
         showSavedTransfer(transfer); return;
       }
       setFormError(""); setStep("review");
@@ -703,6 +739,7 @@ const AccountTransfers = () => {
   const changePaymentMethod = (next: PaymentFlow) => {
     if (next === paymentFlow || !selectedBeneficiary || !identityReady || !dynamic.ready
       || identity || dynamic.saved || dynamic.busy || sessionActionBusy || preparing.current || creating.current) return;
+    if (next === "legacy" && selectedBeneficiary.currency === "SGD") return;
     void pickBeneficiary(selectedBeneficiary, next === "dynamic" ? "DYNAMIC_VERIFIED" : "STANDARD");
   };
   const startNewTransfer = async () => {
@@ -813,7 +850,8 @@ const AccountTransfers = () => {
                 {(step === "details" || step === "review") && selectedBeneficiary
                   && isDynamicBeneficiaryCandidate(selectedBeneficiary, selectedProvider ?? undefined)
                   && <PaymentMethodChoice value={paymentFlow} onChange={changePaymentMethod}
-                    legacyLabel={legacyEligibility?.selectable ? `Standard ${selectedBeneficiary.currency} ${selectedBeneficiary.payout_method ?? ""} payment` : null}
+                    legacyLabel={legacyEligibility?.selectable && selectedBeneficiary.currency === "USD" && selectedBeneficiary.payout_method === "SWIFT"
+                      ? "Standard USD SWIFT payment" : null}
                     disabled={routing.loading || !identityReady || !dynamic.ready || !!identity || !!dynamic.saved || dynamic.busy || sessionActionBusy}
                     lockedReason={identity || dynamic.saved ? "Resolve the saved payment before changing payment methods." : undefined} />}
 
@@ -842,7 +880,7 @@ const AccountTransfers = () => {
                     balanceMessage={balanceDisplay.message}
                     sourceCurrencies={sourceCurrencies}
                     effectiveSourceAmount={effectiveSourceAmount}
-                    payoutAmounts={confirmedSgdTerms?.key === sgdFinancialKey(form, selectedBeneficiary) ? confirmedSgdTerms.amounts : null}
+                    payoutAmounts={currentSgdAmounts}
                     onBack={() => setStep("payee")}
                     onContinue={() => void continueToReview()}
                     onChange={setForm}
@@ -870,16 +908,17 @@ const AccountTransfers = () => {
                     backDisabled={sgdBusy}
                     onBack={() => setStep("details")}
                     onSubmit={() => { if (!creating.current) createMutation.mutate(); }}
-                    sgdReview={identity && isNiumProvider(selectedProvider?.code) && form.targetCurrency === "SGD" ? <SgdLocalReview
-                      key={`${user?.id}:${form.providerId}:${form.beneficiaryId}`}
+                    sgdReview={identity?.transferId && isNiumProvider(selectedProvider?.code) && form.targetCurrency === "SGD" ? <SgdLocalReview
+                      key={sgdTermsIdentity!}
                       userId={user?.id as string} token={token as string} providerId={Number(form.providerId)}
                       beneficiaryId={Number(form.beneficiaryId)} sourceAmount={form.sourceAmount} purposeCode={form.purposeCode}
                       preparationReference={identity.clientReference} preparationId={identity.preparationId}
                       transferId={identity.transferId} accountIdentity={identity.fingerprint} referenceText={form.referenceText}
                       verifyIdentity={verifyIdentity} onPrepared={saveTransfer}
+                      onReviewedAmounts={updateReviewedSgdAmounts}
                       onRecovery={(transfer) => { try { showSavedTransfer(transfer); } catch (failure) { setFormError(String(failure)); } }}
                       onInspect={() => { void inspectSavedPayment().catch((failure) => setFormError(String(failure))); }}
-                      validationError={confirmedSgdTerms && confirmedSgdTerms.key !== sgdFinancialKey(form, selectedBeneficiary)
+                      validationError={confirmedSgdTerms && (confirmedSgdTerms.identityKey !== sgdTermsIdentity || confirmedSgdTerms.key !== sgdTermsKey)
                         ? "Payment details or receiving account changed. Return to payment details before reviewing again."
                         : validateDetails()} onBusyChange={setSgdBusy}
                       onSubmitted={(transfer) => {
@@ -922,7 +961,7 @@ const AccountTransfers = () => {
               sourceAmount={step === "result" && createdTransfer ? toNumber(createdTransfer.source_amount) : effectiveSourceAmount}
               form={step === "result" && createdTransfer ? transferFormFromTransfer(createdTransfer) : form}
               payoutAmounts={step === "result" && createdTransfer ? createdTransfer.payout_amounts
-                : confirmedSgdTerms?.key === sgdFinancialKey(form, selectedBeneficiary) ? confirmedSgdTerms.amounts : null}
+                : currentSgdAmounts}
             />
 
             <Card id="transfer-activity" className="wallet-card rounded-2xl border border-[#d7d7d2] bg-white shadow-sm shadow-slate-200/50 dark:border-white/10 dark:bg-[#151b24]">

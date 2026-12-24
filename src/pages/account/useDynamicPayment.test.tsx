@@ -173,7 +173,9 @@ afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); vi.us
 describe("Dynamic beneficiary and bank country binding", () => {
   it.each(["LOCAL", "SWIFT"])("offers a provider-supported split-country %s preparation", async (rail) => {
     const selected: Beneficiary = { ...beneficiary, country_code: "HK", bank_country_code: "SG", currency: "SGD", payout_method: rail };
-    api.dynamicOptions.mockResolvedValue({ ...options(["SGD"]), beneficiary: selected,
+    api.dynamicOptions.mockResolvedValue({ ...options(["SGD"]), beneficiary: {
+      id: selected.id, name: selected.full_name, currency: selected.currency, country_code: selected.country_code,
+      bank_country_code: selected.bank_country_code, destination_country_code: selected.destination_country_code },
       verified_preparation: { ...verifiedOptions("SGD", "SG"), payout_rail: rail,
         contract_version: rail === "SWIFT" ? "nium-dynamic-verified-payment-v3" : "nium-dynamic-verified-payment-v2",
         country_binding_version: 2, beneficiary_country: "HK", bank_country: "SG" } });

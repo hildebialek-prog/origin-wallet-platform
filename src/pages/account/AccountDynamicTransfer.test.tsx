@@ -17,7 +17,7 @@ import { dynamicBeneficiary, dynamicInput, dynamicOptionsFixture, dynamicRateFix
 
 const api = vi.hoisted(() => ({ getProviders: vi.fn(), getBeneficiaries: vi.fn(), getNiumPurposeCodes: vi.fn(),
   getBalances: vi.fn(), getTransfers: vi.fn(), getTransfer: vi.fn(), getBeneficiary: vi.fn(),
-  createTransfer: vi.fn(), submitTransfer: vi.fn(), syncTransferStatus: vi.fn(), cancelTransfer: vi.fn(),
+  createTransfer: vi.fn(), reviewTransfer: vi.fn(), submitTransfer: vi.fn(), syncTransferStatus: vi.fn(), cancelTransfer: vi.fn(),
   dynamicOptions: vi.fn<typeof import("@/services/niumDynamicService").dynamicOptions>(),
   dynamicStatus: vi.fn<typeof import("@/services/niumDynamicService").dynamicStatus>(),
   dynamicTransfers: vi.fn<typeof import("@/services/niumDynamicService").dynamicTransfers>(),
@@ -378,45 +378,99 @@ describe("Move funds Dynamic payment", () => {
     expect(screen.getByLabelText("Current route")).toHaveTextContent(/^\/account\/transfers$/);
     expect(screen.getByRole("heading", { name: "Move funds" })).toBeVisible(); expect(api.verifiedConfirm).not.toHaveBeenCalled();
   });
-  it.each([["HK", "USD", "SWIFT"], ["SG", "SGD", "LOCAL"]])("keeps existing %s %s %s selection on its original details step", async (country, currency, method) => {
-    const payee = legacyPayee(country, currency, method); api.getBeneficiaries.mockResolvedValueOnce([payee]);
-    api.resolveNiumPaymentFlow.mockResolvedValueOnce(paymentResolution(payee, currency === "USD" ? "STANDARD" : "STANDARD_SGD_LOCAL"));
+  it("keeps existing HK USD SWIFT selection on its original details step", async () => {
+    const payee = legacyPayee("HK", "USD", "SWIFT"); api.getBeneficiaries.mockResolvedValueOnce([payee]);
+    api.resolveNiumPaymentFlow.mockResolvedValueOnce(paymentResolution(payee, "STANDARD"));
     mount(); await selectPayee("Legacy payee"); expect(await screen.findByPlaceholderText("Enter an amount")).toBeVisible();
-    if (currency === "USD") expect(screen.queryByRole("radio", { name: "Dynamic Multi-Currency" })).not.toBeInTheDocument();
-    else {
-      expect(screen.getByRole("radio", { name: `Standard ${currency} ${method} payment` })).toBeChecked();
-      expect(screen.getByRole("radio", { name: "Dynamic Multi-Currency" })).not.toBeChecked();
-    }
+    expect(screen.queryByRole("radio", { name: "Dynamic Multi-Currency" })).not.toBeInTheDocument();
     expect(api.dynamicOptions).not.toHaveBeenCalled(); expect(api.dynamicQuoteOnly).not.toHaveBeenCalled(); expect(api.verifiedReview).not.toHaveBeenCalled(); expect(api.verifiedConfirm).not.toHaveBeenCalled();
   });
-  // Old HK USD->USD executable Dynamic switching is unsupported. Keep Standard and assert explicit refusal.
-  // SGD remains the existing Standard entry plus the generic cross-currency Verified lifecycle.
-  it.each([["HK", "USD", "SWIFT"], ["SG", "SGD", "LOCAL"]])("explicitly switches %s/%s/%s using supported resolver contracts and discards old consent", async (country, currency, method) => {
-    const payee = legacyPayee(country, currency, method), pipeline = currency === "USD" ? "STANDARD" : "STANDARD_SGD_LOCAL";
+  // USD->USD executable Dynamic switching remains unsupported; retain the valid Standard case.
+  it("keeps HK/USD/SWIFT on Standard without offering an executable Dynamic switch", async () => {
+    const payee = legacyPayee("HK", "USD", "SWIFT");
     api.getBeneficiaries.mockResolvedValue([payee]);
     api.resolveNiumPaymentFlow.mockImplementation(async (_auth, input) => input.pipeline === "DYNAMIC_VERIFIED"
-      ? currency === "USD" ? { ...paymentResolution(payee), pipeline: "UNSUPPORTED", readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["beneficiary_corridor_unsupported"] } : paymentResolution(payee)
-      : paymentResolution(payee, pipeline));
+      ? { ...paymentResolution(payee), pipeline: "UNSUPPORTED", readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["beneficiary_corridor_unsupported"] }
+      : paymentResolution(payee, "STANDARD"));
     api.dynamicOptions.mockResolvedValue(dynamicOptionsFixture(payee));
     mount(); await selectPayee("Legacy payee"); fireEvent.change(await screen.findByPlaceholderText("Enter an amount"), { target: { value: "10" } });
-    if (currency === "USD") {
-      expect(screen.queryByRole("radio", { name: "Dynamic Multi-Currency" })).not.toBeInTheDocument();
-      expect(api.dynamicOptions).not.toHaveBeenCalled(); expect(api.verifiedConfirm).not.toHaveBeenCalled();
-      expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
-      return;
-    }
-    fireEvent.click(screen.getByRole("radio", { name: "Dynamic Multi-Currency" }));
-    await waitFor(() => expect(api.resolveNiumPaymentFlow).toHaveBeenCalledWith(auth, { beneficiary_id: 4, pipeline: "DYNAMIC_VERIFIED" }, expect.any(AbortSignal)));
+    expect(screen.queryByRole("radio", { name: "Dynamic Multi-Currency" })).not.toBeInTheDocument();
+    expect(api.dynamicOptions).not.toHaveBeenCalled(); expect(api.verifiedConfirm).not.toHaveBeenCalled();
+    expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+  });
+  it("routes fresh eligible SG/SGD/LOCAL AUTO into Dynamic without exposing Standard SGD", async () => {
+    const payee = legacyPayee("SG", "SGD", "LOCAL");
+    api.getBeneficiaries.mockResolvedValue([payee]);
+    api.resolveNiumPaymentFlow.mockResolvedValue(paymentResolution(payee));
+    api.dynamicOptions.mockResolvedValue(dynamicOptionsFixture(payee));
+    mount(); await selectPayee("Legacy payee");
+    await waitFor(() => expect(screen.getByLabelText("You send")).toBeEnabled());
+    expect(screen.getByLabelText("Recipient gets")).toBeEnabled();
+    expect(screen.getByLabelText("Recipient currency")).toHaveTextContent(/^SGD$/);
+    expect(screen.getByRole("radio", { name: "Dynamic Multi-Currency" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: /Standard SGD/ })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Enter an amount")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "SGD LOCAL payment review" })).not.toBeInTheDocument();
+    expect(api.resolveNiumPaymentFlow).toHaveBeenCalledTimes(1);
+    expect(api.resolveNiumPaymentFlow).toHaveBeenCalledWith(auth, { beneficiary_id: 4, pipeline: "AUTO" }, expect.any(AbortSignal));
+    expect(api.dynamicOptions).toHaveBeenCalledTimes(1); expect(api.dynamicOptions).toHaveBeenCalledWith(auth, 4);
+    expect(api.dynamicQuoteOnly).not.toHaveBeenCalled(); expect(api.verifiedQuote).not.toHaveBeenCalled();
+    expect(api.verifiedReview).not.toHaveBeenCalled(); expect(api.verifiedConfirm).not.toHaveBeenCalled();
+    expect(api.reviewTransfer).not.toHaveBeenCalled(); expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+    expect(localStorage.getItem("ow-payment-identity-v1:12")).toBeNull();
+  });
+  it.each(["stale legacy", "unavailable Dynamic"])("rejects fresh SGD %s admission without a legacy fallback", async (kind) => {
+    const payee = legacyPayee("SG", "SGD", "LOCAL"); api.getBeneficiaries.mockResolvedValue([payee]);
+    api.resolveNiumPaymentFlow.mockResolvedValue(kind === "stale legacy" ? paymentResolution(payee, "STANDARD_SGD_LOCAL")
+      : { ...paymentResolution(payee), readiness: "UNAVAILABLE", next_action: "NONE", reason_codes: ["dynamic_payment_admission_unavailable"] });
+    mount(); await selectPayee("Legacy payee");
+    expect(await screen.findByText("This payment is currently unavailable. Check the beneficiary details or try again later.")).toBeVisible();
+    expect(document.querySelector('[aria-current="step"]')).toHaveTextContent("Choose payee");
+    expect(screen.queryByRole("radio", { name: /Standard SGD/ })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Enter an amount")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("You send")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "SGD LOCAL payment review" })).not.toBeInTheDocument();
+    expect(api.resolveNiumPaymentFlow).toHaveBeenCalledTimes(1);
+    expect(api.resolveNiumPaymentFlow).toHaveBeenCalledWith(auth, { beneficiary_id: 4, pipeline: "AUTO" }, expect.any(AbortSignal));
+    expect(api.dynamicOptions).not.toHaveBeenCalled(); expect(api.dynamicQuoteOnly).not.toHaveBeenCalled();
+    expect(api.verifiedQuote).not.toHaveBeenCalled(); expect(api.verifiedReview).not.toHaveBeenCalled(); expect(api.verifiedConfirm).not.toHaveBeenCalled();
+    expect(api.reviewTransfer).not.toHaveBeenCalled(); expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+    expect(localStorage.getItem("ow-payment-identity-v1:12")).toBeNull();
+  });
+  it("discards fresh SGD Dynamic quote, review and consent when the receiving instruction changes", async () => {
+    const payee = legacyPayee("SG", "SGD", "LOCAL");
+    const second = { ...payee, id: 5, full_name: "Second SGD payee", payout_admission: { ...payee.payout_admission!, beneficiary_id: 5 } };
+    api.getBeneficiaries.mockResolvedValue([payee, second]);
+    api.resolveNiumPaymentFlow.mockImplementation(async (_auth, input) => paymentResolution(input.beneficiary_id === 5 ? second : payee));
+    api.dynamicOptions.mockImplementation(async (_auth, id) => dynamicOptionsFixture(id === 5 ? second : payee));
+    mount(); await selectPayee("Legacy payee");
     await waitFor(() => expect(screen.getByLabelText("You send")).toBeEnabled()); expect(screen.getByLabelText("You send")).toHaveValue("");
     fireEvent.change(screen.getByLabelText("You send"), { target: { value: "1000" } }); await screen.findByRole("region", { name: "Provider quote" });
-    await reviewPayment(); await acceptReview(); expect(screen.getByRole("button", { name: "Confirm transfer" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("radio", { name: `Standard ${currency} ${method} payment` }));
-    expect(await screen.findByPlaceholderText("Enter an amount")).toHaveValue(""); expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: "Dynamic Multi-Currency" }));
+    await reviewPayment();
+    const review = await screen.findByRole("region", { name: "Payment review" });
+    expect(within(review).getByRole("button", { name: "Confirm transfer" })).toBeDisabled();
+    expectRow(review, "Total USD debit", "USD 1000");
+    expect(prepared).toMatchObject({ destination_country: "SG", destination_currency: "SGD", payout_rail: "LOCAL", financial_authority: "VERIFIED" });
+    await acceptReview(); expect(screen.getByRole("button", { name: "Confirm transfer" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Back / Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change recipient" })); await selectPayee("Second SGD payee");
     await waitFor(() => expect(screen.getByLabelText("You send")).toBeEnabled()); expect(screen.getByLabelText("You send")).toHaveValue("");
+    expect(screen.getByLabelText("Recipient currency")).toHaveTextContent(/^SGD$/);
+    expect(screen.queryByRole("radio", { name: /Standard SGD/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Provider quote" })).not.toBeInTheDocument(); expect(screen.queryByRole("region", { name: "Payment review" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument(); expect(screen.queryByRole("button", { name: "Confirm transfer" })).not.toBeInTheDocument();
+    expectRow(screen.getByRole("region", { name: "Payment summary" }), "Total USD debit", "—");
+    expect(api.resolveNiumPaymentFlow).toHaveBeenCalledTimes(2);
+    expect(api.resolveNiumPaymentFlow).toHaveBeenLastCalledWith(auth, { beneficiary_id: 5, pipeline: "AUTO" }, expect.any(AbortSignal));
+    expect(api.dynamicOptions).toHaveBeenCalledTimes(2);
     expect(api.dynamicQuoteOnly).toHaveBeenCalledTimes(1);
-    expect(api.verifiedConfirm).not.toHaveBeenCalled(); expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
+    expect(api.verifiedQuote).toHaveBeenCalledTimes(1); expect(api.verifiedReview).toHaveBeenCalledTimes(1);
+    expect(api.verifiedQuote).toHaveBeenCalledWith(auth, expect.objectContaining({ beneficiary_id: 4,
+      destination_country: "SG", destination_currency: "SGD", payout_rail: "LOCAL", entered_amount: "1000", instruction }), expect.any(AbortSignal));
+    expect(api.verifiedReview).toHaveBeenCalledWith(auth, expect.objectContaining({ beneficiary_id: 4,
+      authority_id: prepared.authority_id, authority_fingerprint: prepared.authority_fingerprint }), expect.any(AbortSignal));
+    expect(api.verifiedConfirm).not.toHaveBeenCalled(); expect(api.reviewTransfer).not.toHaveBeenCalled();
+    expect(api.createTransfer).not.toHaveBeenCalled(); expect(api.submitTransfer).not.toHaveBeenCalled();
   });
   it("discards quote, Review and consent on recipient change and never offers a currency outside the beneficiary binding", async () => {
     api.dynamicOptions.mockResolvedValueOnce({ ...dynamicOptionsFixture(), quote_availability: { status: "QUOTE_REFERENCE_ONLY", destination_currencies: ["GBP", "EUR"], reason_codes: [] } });

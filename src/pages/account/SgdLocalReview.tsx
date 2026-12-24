@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { createTransfer, reviewTransfer, type StandardSgdSubmitPayload, type Transfer, type TransferReview } from "@/services/moneyMovementService";
+import { createTransfer, reviewTransfer, type NiumPayoutAmounts, type StandardSgdSubmitPayload, type Transfer, type TransferReview } from "@/services/moneyMovementService";
 import { ApiRequestError } from "@/services/apiClient";
 import { paymentUncertain, structuredTransfer } from "./paymentSafety";
+import { reviewPayoutAmounts } from "./sgdFinancialTerms";
+import { SgdLocalAmountBreakdown } from "./SgdLocalAmountBreakdown";
 
 type Props = {
   userId: string;
@@ -18,6 +20,7 @@ type Props = {
   accountIdentity?: string;
   verifyIdentity?: () => Promise<void>;
   onPrepared?: (transfer: Transfer) => void;
+  onReviewedAmounts?: (review: TransferReview | null, amounts: NiumPayoutAmounts | null) => void;
   onRecovery?: (transfer: Transfer) => void;
   onInspect?: () => void;
   validationError: string;
@@ -33,7 +36,7 @@ const decimal = (value: unknown) => {
 
 // Review prepares evidence only. Submit uses the same transfer endpoint as USD.
 export default function SgdLocalReview(props: Props) {
-  const [review, setReview] = useState<TransferReview | null>(null);
+  const [storedReview, setReview] = useState<{ intent: string; value: TransferReview } | null>(null);
   const [accepted, setAccepted] = useState(false);
   const [purposeConfirmed, setPurposeConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -43,7 +46,9 @@ export default function SgdLocalReview(props: Props) {
   const [now, setNow] = useState(Date.now());
   const started = useRef(false);
   const intent = JSON.stringify([props.userId, props.providerId, props.beneficiaryId,
-    props.sourceAmount, props.purposeCode, props.referenceText, props.preparationReference, props.accountIdentity]);
+    props.sourceAmount, props.purposeCode, props.referenceText, props.preparationReference, props.accountIdentity,
+    props.transferId, props.preparationId]);
+  const review = storedReview?.intent === intent ? storedReview.value : null;
   const preparations = useRef(new Map<string, Promise<TransferReview>>());
   const generation = useRef(0);
   const callbacks = useRef(props);
@@ -77,7 +82,7 @@ export default function SgdLocalReview(props: Props) {
         if (paymentUncertain(result)) {
           setBlocked(true); setError("The saved payment requires recovery before continuing.");
           callbacks.current.onRecovery?.(result);
-        } else setReview(result);
+        } else setReview({ intent, value: result });
       }
     }).catch((failure: unknown) => {
       if (generation.current === version) {
@@ -109,6 +114,31 @@ export default function SgdLocalReview(props: Props) {
     && decimal(review.terms?.total_wallet_debit) !== null
     && decimal(review.terms?.total_wallet_debit) === decimal(props.sourceAmount);
   const ready = !blocked && !props.validationError && matches && accepted && purposeConfirmed && (fresh || uncertain);
+
+  // Display evidence only: acceptance continues to use the original review and guards above.
+  const reviewedAmounts = useMemo(() => {
+    if (!review || !matches || !fresh || blocked || props.validationError
+      || !props.transferId || review.id !== props.transferId) return null;
+    const amounts = reviewPayoutAmounts(review);
+    const amountDecimal = (value: unknown) => typeof value === "number" ? decimal(String(value)) : decimal(value);
+    if (amounts.source_currency !== "USD" || amounts.destination_currency !== "SGD"
+      || amountDecimal(amounts.source_amount) !== decimal(review.source_amount)
+      || decimal(review.fx_rate) === null || amountDecimal(amounts.fx_rate) !== decimal(review.fx_rate)
+      || amounts.fx_lock_expires_at !== review.fx_expires_at
+      || amountDecimal(amounts.total_wallet_debit) !== decimal(review.terms.total_wallet_debit)
+      || !amounts.transfer_fee || amounts.transfer_fee.currency !== review.terms.currency
+      || amountDecimal(amounts.transfer_fee.amount) !== decimal(review.terms.fee_amount)
+      || (review.conversion_amount === null ? amounts.conversion_amount !== null
+        : decimal(review.conversion_amount) === null || amountDecimal(amounts.conversion_amount) !== decimal(review.conversion_amount))
+      || (amounts.estimated_conversion_amount !== undefined && amounts.estimated_conversion_amount !== null
+        && decimal(amounts.estimated_conversion_amount) === null)
+      || (amounts.beneficiary_credit !== null && amountDecimal(amounts.beneficiary_credit) === null)) return null;
+    return amounts;
+  }, [review, matches, fresh, blocked, props.validationError, props.transferId]);
+
+  useEffect(() => {
+    callbacks.current.onReviewedAmounts?.(review, reviewedAmounts);
+  }, [intent, review, reviewedAmounts]);
 
   const submit = async () => {
     if (started.current || !ready || !review) return;
@@ -152,6 +182,7 @@ export default function SgdLocalReview(props: Props) {
       <div><dt>Conversion amount (SGD)</dt><dd>{review.conversion_amount ?? "Unavailable"}</dd></div>
       <div><dt>Final beneficiary credit (SGD)</dt><dd>Unavailable pending provider confirmation</dd></div>
     </dl>}
+    {review && props.transferId && <SgdLocalAmountBreakdown sourceAmount={props.sourceAmount} amounts={reviewedAmounts} />}
     {!busy && !review && !error && <p role="status">Current payment terms are unavailable.</p>}
     {review && !fresh && <p role="status">FX or financial terms expired. Return to payment details and review again. Accepted terms will not be replaced automatically.</p>}
     {props.validationError && <p role="alert">{props.validationError}</p>}
