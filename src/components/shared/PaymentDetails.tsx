@@ -26,6 +26,7 @@ const statusTone = (status: string | null | undefined) => ["completed", "paid", 
 export default function PaymentDetails({ details, fallback }: { details?: unknown; fallback: PaymentDetailsFallback }) {
   const parsed = parsePaymentDetails(details);
   const d = parsed?.transaction_id === String(fallback.id) ? parsed : null;
+  const incoming = !fallback.direction || fallback.direction === "credit" ? d?.incoming : undefined;
   const party = (field: DisplayField, value: string | null | undefined) => {
     if (value == null) return "Unavailable";
     const source = d?.display_sources?.[field];
@@ -80,6 +81,12 @@ export default function PaymentDetails({ details, fallback }: { details?: unknow
     ] as [string, ReactNode][] : [
       ...(kind === "historical" ? [["Historical principal", detailMoney(source)]] : [["Recorded amount", detailMoney(recorded)]]),
       ["Record reference", detailText(reference)],
+      ...(incoming ? [
+        ...(incoming.references.bank_reference_display ? [["Bank reference", incoming.references.bank_reference_display]] : []),
+        ...(incoming.references.customer_reference_display ? [["Customer reference", incoming.references.customer_reference_display]] : []),
+        ...(incoming.narrative ? [["Narrative", incoming.narrative]] : []),
+        ...(incoming.comments ? [["Comments", incoming.comments]] : []),
+      ] : []),
     ] as [string, ReactNode][]),
     [payment ? "Payment status" : "Transaction status", detailText(state).replace(/_/g, " ")],
     [payment ? "Created date" : "Record created date", detailDate(d ? date?.created_at : fallback.createdAt)],
@@ -111,18 +118,21 @@ export default function PaymentDetails({ details, fallback }: { details?: unknow
       {destination && <p className="text-xs leading-5 text-muted-foreground">{d?.destination_amount_basis === "saved_transfer_amount" || (!d && kind === "legacy_payment") ? "Saved transfer amount." : providerReportedPayout ? "Historical provider-reported payout; this is not a saved customer-agreed amount." : "Instructed payout."} The amount credited by the recipient bank is not verified here.</p>}
       {kind === "historical" && <p className="text-sm text-muted-foreground">Historical terms do not establish verified wallet settlement.</p>}
     </div>
-    {payment ? <div className="grid min-w-0 gap-6 border-t border-border pt-6 sm:grid-cols-2 sm:gap-8">
+    {payment || incoming ? <div className="grid min-w-0 gap-6 border-t border-border pt-6 sm:grid-cols-2 sm:gap-8">
       <section aria-label="From" className="min-w-0"><h3 className="mb-4 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">From</h3>
-        <DetailRows rows={[["Account name", party("sender.name", d?.sender.name)], ["Source account", detailText(d?.sender.account_display)],
+        <DetailRows rows={incoming ? [["Sender name", detailText(incoming.from.name)], ["Sender bank name", detailText(incoming.from.bank_name)]]
+          : [["Account name", party("sender.name", d?.sender.name)], ["Source account", detailText(d?.sender.account_display)],
           ["Payment source", d?.sender.account_kind === "wallet" ? "Origin Wallet balance" : detailText(d?.sender.account_kind)],
           ["Source currency", detailText(d ? d.sender.currency : fallback.sourceCurrency)]]} /></section>
       <section aria-label="To" className="min-w-0"><h3 className="mb-4 text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">To</h3>
-        <DetailRows rows={[["Beneficiary account name", party("beneficiary.name", d?.beneficiary.name)], ["Bank location", detailText(d?.beneficiary.bank_country)],
+        <DetailRows rows={incoming ? [["Receiving wallet", "Origin Wallet balance"], ["Receiving currency", incoming.to.currency]]
+          : [["Beneficiary account name", party("beneficiary.name", d?.beneficiary.name)], ["Bank location", detailText(d?.beneficiary.bank_country)],
           ["Bank name", party("beneficiary.bank_name", d?.beneficiary.bank_name)], ["Account number / IBAN", party("beneficiary.account_display", d?.beneficiary.account_display)],
           ["Destination country", party("beneficiary.destination_country", d?.beneficiary.destination_country)],
           ["Destination currency", detailText(destination?.currency ?? (d ? d.exchange_rate.agreed?.destination_currency : fallback.destinationCurrency))],
           ...(d?.beneficiary.routing_display ? [["Routing / SWIFT code", party("beneficiary.routing_display", d.beneficiary.routing_display)]] as [string, ReactNode][] : [])]} /></section>
     </div> : <p className="border-t border-border pt-5 text-sm text-muted-foreground">Historical sender and recipient bank information is unavailable for this transaction record.</p>}
+    {incoming?.metadata_conflict && <p className="text-sm text-muted-foreground">Some later transaction details differed. The original verified information is shown.</p>}
     <DetailSection title="Transaction information"><DetailRows rows={rows} /></DetailSection>
     {d?.disclosures.map((disclosure) => <p key={disclosure} className="border-t border-border pt-5 text-sm leading-6 text-muted-foreground">{disclosure}</p>)}
     {rail === "SWIFT" && !d?.disclosures.length && <p className="border-t border-border pt-5 text-sm leading-6 text-muted-foreground">Intermediary bank charges may reduce the amount credited to the recipient. Final recipient-bank credit is not verified.</p>}

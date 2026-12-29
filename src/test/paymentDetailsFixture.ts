@@ -34,3 +34,26 @@ export function sgdDetailsFixture(): PaymentDetails {
     provenance: { record: null, financial_terms: "retained_sgd_business_confirmation", actual_financials: "unavailable",
       instruction: "retained_sgd_acceptance", beneficiary: "retained_sgd_acceptance", destination: null } };
 }
+
+/** Synthetic shape emitted by BF42.03; no bank account or historical VA is verified. */
+export function creditDetailsFixture(): PaymentDetails {
+  const d = paymentDetailsFixture();
+  return { ...d, record_kind: "provider_transaction", transaction_id: "51", direction: "credit", client_reference: null,
+    sender: { name: null, account_display: null, account_kind: null, currency: "USD" },
+    beneficiary: { name: null, bank_country: null, destination_country: null, bank_name: null, account_display: null, routing_display: null },
+    amounts: { source_principal: null, actual_principal: null, authorized_debit: null, posted_debit: null,
+      destination: null, recipient_credited: null, recorded: { amount: "42122.00000000", currency: "USD" } },
+    destination_amount_basis: null, fees: { agreed: null, actual: null }, exchange_rate: { agreed: null, executed: null },
+    pay_with: null, transfer_method: null, payment_reference: null, purpose_code: null,
+    provider_payment_reference: null, provider_transfer_reference: null,
+    provenance: { record: "saved_transaction", financial_terms: "unavailable", actual_financials: "unavailable",
+      instruction: "unavailable", beneficiary: "not_retained", destination: null },
+    incoming: { version: "incoming-details-v1",
+      from: { name: "Synthetic Remitter", bank_name: "Synthetic Sender Bank", account_display: null,
+        payer_identifier_display: "•••• 6789", provenance: "authenticated_provider_transaction" },
+      to: { kind: "wallet", name: null, bank_name: null, account_display: null, currency: "USD", virtual_account: null,
+        provenance: "verified_receiving_wallet" },
+      references: { payment_identifier_display: "•••• 4321", bank_reference_display: "•••• 1111", customer_reference_display: "•••• 2222" },
+      narrative: "Synthetic receipt narrative", comments: "Synthetic receipt comments", metadata_conflict: false },
+  };
+}

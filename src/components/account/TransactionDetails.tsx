@@ -6,6 +6,7 @@ export default function TransactionDetails({ transaction: row, detailLoaded = tr
   const p = row.payment;
   const wallet = row.wallet_context;
   const balance = wallet?.balance_after_transaction;
+  const credit = ["credit", "inbound"].includes(row.direction.toLowerCase());
   return <div className="min-w-0 space-y-7">
     <PaymentDetails details={detailLoaded ? row.payment_details : null} fallback={activityFallback(row)} />
     {p && <DetailSection title="Wallet activity"><DetailRows rows={[
@@ -26,11 +27,11 @@ export default function TransactionDetails({ transaction: row, detailLoaded = tr
       ...(!p ? [["Recorded amount", detailMoney(legacyMoney(row.amount, row.currency))]] as [string, string][] : []),
       ["Recorded fee (unverified)", detailMoney(legacyMoney(row.fee_amount, row.currency))],
     ]} /><p className="mt-3 text-xs text-muted-foreground">A recorded provider fee is separate from agreed fees and verified actual fees.</p></DetailSection>
-    <DetailSection title="Virtual account"><DetailRows rows={[
+    {!credit && <DetailSection title="Virtual account"><DetailRows rows={[
       ["VA number", detailText(wallet?.virtual_account_reference ?? wallet?.provider_payment_id)],
       ["Currency", detailText(wallet?.virtual_account_currency)], ["Account type", detailText(wallet?.account_type)],
       ["Category", detailText(wallet?.account_category)], ["VA status", detailText(wallet?.virtual_account_status)],
-    ]} /><p className="mt-3 text-xs text-muted-foreground">Current wallet account context; this is not a historical sender-bank snapshot.</p></DetailSection>
+    ]} /><p className="mt-3 text-xs text-muted-foreground">Current wallet account context; this is not a historical sender-bank snapshot.</p></DetailSection>}
     <DetailSection title="Wallet balance after transaction">{balance ? <>
       <DetailRows rows={[["Available", detailBalance(balance.available_balance, balance.currency)],
         ["Reserved", detailBalance(balance.reserved_balance, balance.currency)],

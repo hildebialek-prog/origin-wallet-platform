@@ -3,7 +3,18 @@ export interface DetailMoney { amount: string; currency: string }
 export interface DetailRate { rate: string; source_currency: string; destination_currency: string }
 export type DisplaySource = "current_linked_profile" | "correlated_provider_webhook" | "bound_dynamic_receiving_record" | "retained_sgd_acceptance";
 export type DisplayField = "sender.name" | "beneficiary.name" | "beneficiary.bank_name" | "beneficiary.account_display" | "beneficiary.routing_display" | "beneficiary.destination_country" | "transfer_method" | "exchange_rate.executed";
+/** BF42.03 currently verifies a receiving wallet only; bank accounts and receiving VA are not supplied. */
+export interface IncomingPaymentDetails {
+  version: "incoming-details-v1";
+  from: { name: string | null; bank_name: string | null; account_display: null;
+    payer_identifier_display: string | null; provenance: "authenticated_provider_transaction" };
+  to: { kind: "wallet"; name: null; bank_name: null; account_display: null; currency: string;
+    virtual_account: null; provenance: "verified_receiving_wallet" };
+  references: { payment_identifier_display: string | null; bank_reference_display: string | null; customer_reference_display: string | null };
+  narrative: string | null; comments: string | null; metadata_conflict: boolean;
+}
 export interface PaymentDetails {
+  incoming?: IncomingPaymentDetails;
   display_sources?: Partial<Record<DisplayField, DisplaySource>>;
   version: "payment-details-v1";
   record_kind: "dynamic" | "legacy_payment" | "provider_transaction";
@@ -35,6 +46,7 @@ const text = (v: unknown): v is string => typeof v === "string" && v.length > 0 
 const nullableText = (v: unknown) => v === null || text(v);
 const decimal = (v: unknown): v is string => typeof v === "string" && v.length <= 128 && /^(0|[1-9]\d*)(\.\d+)?$/.test(v);
 const currency = (v: unknown): v is string => typeof v === "string" && /^[A-Z]{3}$/.test(v);
+const maskedIdentifier = (v: unknown): string | null => typeof v === "string" && /^•••• [A-Za-z0-9]{4}$/.test(v) ? v : null;
 const isMoney = (v: unknown): v is DetailMoney => record(v) && decimal(v.amount) && currency(v.currency);
 const moneyOrNull = (v: unknown) => v === null || isMoney(v);
 const isRate = (v: unknown): v is DetailRate => record(v) && decimal(v.rate) && !/^0(\.0+)?$/.test(v.rate)
@@ -43,6 +55,27 @@ const cleanMoney = (v: DetailMoney | null): DetailMoney | null => v === null ? n
 const cleanRate = (v: DetailRate | null): DetailRate | null => v === null ? null : {
   rate: v.rate, source_currency: v.source_currency, destination_currency: v.destination_currency,
 };
+
+/** Optional metadata is independent of the existing v1 document and its financial fields. */
+function parseIncoming(input: unknown, recordedCurrency: string | null): IncomingPaymentDetails | null {
+  if (!record(input) || input.version !== "incoming-details-v1" || !record(input.from) || !record(input.to)
+    || input.from.provenance !== "authenticated_provider_transaction" || input.to.provenance !== "verified_receiving_wallet"
+    || input.to.kind !== "wallet" || !currency(input.to.currency)
+    || (recordedCurrency !== null && input.to.currency !== recordedCurrency)) return null;
+  // A malformed optional value must not suppress the other verified party fields.
+  const optionalText = (v: unknown) => text(v) ? v : null;
+  const references = record(input.references) ? input.references : {};
+  return {
+    version: "incoming-details-v1",
+    from: { name: optionalText(input.from.name), bank_name: optionalText(input.from.bank_name), account_display: null,
+      payer_identifier_display: maskedIdentifier(input.from.payer_identifier_display), provenance: "authenticated_provider_transaction" },
+    to: { kind: "wallet", name: null, bank_name: null, account_display: null, currency: input.to.currency,
+      virtual_account: null, provenance: "verified_receiving_wallet" },
+    references: { payment_identifier_display: maskedIdentifier(references.payment_identifier_display),
+      bank_reference_display: maskedIdentifier(references.bank_reference_display), customer_reference_display: maskedIdentifier(references.customer_reference_display) },
+    narrative: optionalText(input.narrative), comments: optionalText(input.comments), metadata_conflict: input.metadata_conflict === true,
+  };
+}
 
 /** Reject malformed/unknown contracts and project nested allowlists, including monitoring's strict reader. */
 export function parsePaymentDetails(input: unknown): PaymentDetails | null {
@@ -90,6 +123,8 @@ export function parsePaymentDetails(input: unknown): PaymentDetails | null {
   }
   const account = (input.beneficiary as Record<string, unknown>).account_display;
   if (account !== null && (typeof account !== "string" || !/^•••• [A-Za-z0-9]{4}$/.test(account))) return null;
+  const senderAccount = (input.sender as Record<string, unknown>).account_display;
+  if (senderAccount !== null && maskedIdentifier(senderAccount) === null) return null;
   const result: Record<string, unknown> = { version: input.version, record_kind: input.record_kind };
   result.display_sources = displaySources;
   textFields.forEach((key) => { result[key] = input[key]; });
@@ -104,6 +139,10 @@ export function parsePaymentDetails(input: unknown): PaymentDetails | null {
   result.pay_with = input.pay_with; result.transfer_method = input.transfer_method;
   result.disclosures = [...input.disclosures];
   result.provenance = Object.fromEntries(["record", "financial_terms", "actual_financials", "instruction", "beneficiary", "destination"].map((key) => [key, p[key]]));
+  if (input.record_kind === "provider_transaction" && input.direction === "credit") {
+    const incoming = parseIncoming(input.incoming, isMoney(a.recorded) ? a.recorded.currency : null);
+    if (incoming !== null) result.incoming = incoming;
+  }
   return result as unknown as PaymentDetails;
 }
 

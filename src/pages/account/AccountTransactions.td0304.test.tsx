@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import AccountTransactions from "./AccountTransactions";
 import type { Transaction } from "@/services/moneyMovementService";
-import { paymentDetailsFixture } from "@/test/paymentDetailsFixture";
+import { creditDetailsFixture, paymentDetailsFixture } from "@/test/paymentDetailsFixture";
 
 const api = vi.hoisted(() => ({ getTransactionActivity: vi.fn(), getTransactionActivityDetail: vi.fn(), syncProviderTransactions: vi.fn() }));
 const session = vi.hoisted(() => ({ user: { id: "12" }, token: "offline-customer" }));
@@ -76,7 +76,7 @@ it("supports Escape close, focus return and an internally scrollable responsive 
   expect(trigger).toHaveFocus();
 });
 
-it.each(["Wallet_Funding_Credit", "Remittance_Refund_Credit"])("preserves %s, virtual account context and signed historical balances", async (type) => {
+it.each(["Wallet_Funding_Credit", "Remittance_Refund_Credit"])("preserves %s and signed historical balances without using a current VA as historical receipt evidence", async (type) => {
   const item: Transaction = { id: 99, user_id: 12, provider_id: 10, record_kind: "provider", external_transaction_id: "display-payment",
     transaction_type: type, direction: "credit", currency: "USD", amount: "25.50", status: "completed", fee_amount: null,
     booked_at: null, created_at: "2026-12-03T00:00:00Z", wallet_context: { provider_account_id: 3,
@@ -85,9 +85,57 @@ it.each(["Wallet_Funding_Credit", "Remittance_Refund_Credit"])("preserves %s, vi
   api.getTransactionActivity.mockResolvedValue({ data: [item], total: 1, current_page: 1, last_page: 1, per_page: 15 });
   api.getTransactionActivityDetail.mockResolvedValue({ ...item, raw_data: { token: "DO-NOT-EXPOSE" } });
   mount(); const { dialog } = await openDetail();
-  expect(await dialog.findByText("VA-retained-reference")).toBeVisible();
+  await waitFor(() => expect(api.getTransactionActivityDetail).toHaveBeenCalled());
+  expect(dialog.queryByText("VA-retained-reference")).not.toBeInTheDocument();
+  expect(dialog.queryByRole("region", { name: "Virtual account" })).not.toBeInTheDocument();
   expect(dialog.getByText("-1.25 USD")).toBeVisible();
   expect(dialog.queryByRole("region", { name: "From" })).not.toBeInTheDocument();
   expect(dialog.getByText("Booked date").closest("div")).toHaveTextContent("Unavailable");
   expect(dialog.queryByText("DO-NOT-EXPOSE")).not.toBeInTheDocument();
+});
+
+it("renders a verified paid-webhook Debit in the existing modal without changing payment actions", async () => {
+  const d = paymentDetailsFixture();
+  d.record_kind = "legacy_payment"; d.transaction_id = "48";
+  d.sender.name = "Historical Debit Sender";
+  d.beneficiary.name = "Historical Debit Recipient"; d.beneficiary.bank_name = "Historical Debit Bank";
+  d.beneficiary.account_display = "•••• 7890";
+  d.display_sources = { "sender.name": "correlated_provider_webhook", "beneficiary.name": "correlated_provider_webhook",
+    "beneficiary.bank_name": "correlated_provider_webhook", "beneficiary.account_display": "correlated_provider_webhook" };
+  const item: Transaction = { id: 48, user_id: 12, provider_id: 10, record_kind: "provider", external_transaction_id: "display-payment",
+    transaction_type: "REMIT_TRANSACTION_PAID_WEBHOOK", direction: "debit", amount: "100", currency: "USD", status: "completed", payment_details: d };
+  api.getTransactionActivity.mockResolvedValue({ data: [{ ...item, payment_details: undefined }], total: 1, current_page: 1, last_page: 1, per_page: 15 });
+  api.getTransactionActivityDetail.mockResolvedValue(item);
+  mount(); const { dialog } = await openDetail();
+  expect(await dialog.findByText("Historical Debit Sender")).toBeVisible();
+  expect(dialog.getByText("Historical Debit Recipient")).toBeVisible();
+  expect(dialog.getByText("Historical Debit Bank")).toBeVisible();
+  expect(dialog.getByText("•••• 7890")).toBeVisible();
+  expect(dialog.getAllByText("Historical provider record")).toHaveLength(4);
+  expect(dialog.getByText("Submitted date").closest("div")).toHaveTextContent("01 Dec 2026");
+  expect(dialog.getByText("Booked date").closest("div")).toHaveTextContent("02 Dec 2026");
+  expect(api.syncProviderTransactions).not.toHaveBeenCalled();
+});
+
+it("renders Credit FROM/TO only from the detail response, keeping the list and detail loading behavior", async () => {
+  const d = creditDetailsFixture();
+  const item: Transaction = { id: 51, user_id: 12, provider_id: 10, record_kind: "provider", external_transaction_id: "display-payment",
+    transaction_type: "Wallet_Credit_Mode_Offline", direction: "credit", amount: "42122", currency: "USD", status: "completed", payment_details: d,
+    wallet_context: { provider_account_id: 10, virtual_account_reference: "CURRENT-VA-NOT-HISTORY", virtual_account_currency: "USD" } };
+  api.getTransactionActivity.mockResolvedValue({ data: [{ ...item, payment_details: undefined }], total: 1, current_page: 1, last_page: 1, per_page: 15 });
+  let resolve!: (value: Transaction) => void;
+  api.getTransactionActivityDetail.mockImplementation(() => new Promise<Transaction>((done) => { resolve = done; }));
+  mount(); const { dialog } = await openDetail();
+  expect(dialog.getByRole("status")).toHaveTextContent("Loading historical transaction details");
+  expect(dialog.queryByText("Synthetic Remitter")).not.toBeInTheDocument();
+  resolve(item);
+  expect(await dialog.findByText("Synthetic Remitter")).toBeVisible();
+  expect(dialog.getByText("Synthetic Sender Bank")).toBeVisible();
+  expect(dialog.getByRole("region", { name: "To" })).toHaveTextContent("Origin Wallet balance");
+  expect(dialog.getByRole("region", { name: "To" })).toHaveTextContent("USD");
+  expect(dialog.getByText("•••• 1111")).toBeVisible();
+  expect(dialog.queryByText("CURRENT-VA-NOT-HISTORY")).not.toBeInTheDocument();
+  expect(dialog.queryByText(/Historical sender and recipient bank information is unavailable/)).not.toBeInTheDocument();
+  expect(api.getTransactionActivityDetail).toHaveBeenCalledWith({ userId: "12", token: "offline-customer", id: 51 });
+  expect(api.syncProviderTransactions).not.toHaveBeenCalled();
 });
