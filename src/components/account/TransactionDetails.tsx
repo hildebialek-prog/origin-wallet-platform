@@ -1,14 +1,17 @@
+import PaymentDocumentsPanel from "@/components/shared/PaymentDocumentsPanel";
+import type { DocumentContext } from "@/lib/paymentDocuments";
 import PaymentDetails, { DetailRows, DetailSection } from "@/components/shared/PaymentDetails";
 import { activityFallback, detailBalance, detailDate, detailMoney, detailText, legacyMoney } from "@/lib/paymentDetails";
 import type { Transaction } from "@/services/moneyMovementService";
 
-export default function TransactionDetails({ transaction: row, detailLoaded = true }: { transaction: Transaction; detailLoaded?: boolean }) {
+export default function TransactionDetails({ transaction: row, detailLoaded = true, documentContext }: { transaction: Transaction; detailLoaded?: boolean; documentContext?: DocumentContext }) {
   const p = row.payment;
   const wallet = row.wallet_context;
   const balance = wallet?.balance_after_transaction;
   const credit = ["credit", "inbound"].includes(row.direction.toLowerCase());
   return <div className="min-w-0 space-y-7">
     <PaymentDetails details={detailLoaded ? row.payment_details : null} fallback={activityFallback(row)} />
+    {detailLoaded && documentContext && <PaymentDocumentsPanel context={documentContext} />}
     {p && <DetailSection title="Wallet activity"><DetailRows rows={[
       ["Authorized debit", detailMoney(p.authorized)], ["Posted wallet debit", p.posted_debit === null ? "Not posted" : detailMoney(p.posted_debit)],
       ["Reserved amount", detailMoney(p.reserved)], ["Refund credited", detailMoney(p.refund)],

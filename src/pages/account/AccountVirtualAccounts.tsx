@@ -1,3 +1,4 @@
+import PaymentDocumentsPanel from "@/components/shared/PaymentDocumentsPanel";
 import { Info, MoreHorizontal, RefreshCcw } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -30,7 +31,7 @@ const AccountVirtualAccounts = () => {
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
   const lifecycle = useVirtualAccountOperation();
 
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const location = useLocation();
   const activeTab = new URLSearchParams(location.search).get("tab") || "approved";
 
@@ -225,6 +226,7 @@ const AccountVirtualAccounts = () => {
             </div>
 
             <div className="space-y-4 text-sm">
+              {token && user?.id && <PaymentDocumentsPanel account context={{ token, basePath: `/user/users/${user.id}/virtual-accounts/${selectedAccount.id}` }} />}
               <p role="status">{enrichmentDescription(selectedAccount)}</p>
               {selectedAccount.enrichment?.next_attempt_at && <p>Next details attempt: {new Date(selectedAccount.enrichment.next_attempt_at).toLocaleString()}</p>}
               <div>

@@ -305,7 +305,7 @@ const AccountTransactions = () => {
             {detail.isLoading && <p role="status" className="text-sm text-muted-foreground">Loading historical transaction details…</p>}
             {detail.isError && <p role="alert" className="text-sm text-destructive">Unable to refresh transaction details. Any previously loaded information may be out of date.</p>}
             {!detail.data && <p className="text-sm text-muted-foreground">Showing the selected activity summary while detail is unavailable.</p>}
-            {selectedTransaction && <TransactionDetails transaction={selectedTransaction} detailLoaded={!!detail.data} />}
+            {selectedTransaction && <TransactionDetails transaction={selectedTransaction} detailLoaded={!!detail.data} documentContext={token && user?.id ? { token, basePath: `/user/users/${user.id}/transaction-activity/${encodeURIComponent(String(selectedTransaction.id))}` } : undefined} />}
           </DialogContent>
         </Dialog>
 
